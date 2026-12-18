@@ -1596,7 +1596,7 @@ function diagramSheet(tab = 'diagrams') {
 
 // ---------------------------------------------------------------- biology
 const svgUrl = svg => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg.replace('<svg ', '<svg width="800" height="800" '));
-const bioSrc = (d, look) => d.file || svgUrl(look === 'pencil' ? sketchSvg(d.svg) : d.svg);
+const bioSrc = (d, look) => d.file ? (look === 'pencil' ? `bio/line/${d.id}.png` : d.file) : svgUrl(look === 'pencil' ? sketchSvg(d.svg) : d.svg);
 function bioItems(d, look, labelled) {
   const ar = d.w ? d.w / d.h : 1;
   const long = ar < 0.6 ? 620 : 440;
@@ -1604,7 +1604,7 @@ function bioItems(d, look, labelled) {
   const src = bioSrc(d, look);
   getImg(src);
   const img = { id: uid(), type: 'image', src, x: 0, y: 0, w: W, h: H };
-  if (d.file && look === 'pencil') img.look = 'pencil';
+  if (d.file && look === 'pencil') img.look = 'line';
   const out = [img];
   if (!labelled) return out;
   const ink = '#2b2b3a', col = S.pen && S.pen.color && S.pen.color !== '#2b2b3a' ? S.pen.color : '#e0457b';
@@ -1661,7 +1661,7 @@ function bioSheet(tab = 'body') {
       raf = requestAnimationFrame(loop);
     } else {
       const list = BIO.filter(d => d.group === tab);
-      body.innerHTML = `<div class="bio-grid${S.bio.look === 'pencil' ? ' pencil' : ''}">${list.map(d => `<button class="bio-tile" data-b="${d.id}"><img alt="" loading="lazy" src="${bioSrc(d, S.bio.look)}"><span>${d.name}</span></button>`).join('')}</div>
+      body.innerHTML = `<div class="bio-grid">${list.map(d => `<button class="bio-tile" data-b="${d.id}"><img alt="" loading="lazy" src="${bioSrc(d, S.bio.look)}"><span>${d.name}</span></button>`).join('')}</div>
         <p style="color:var(--muted)">Labels are normal text: tap one with the Text tool to change it, or move it with the lasso. <a href="#" id="bioCredits">Picture credits</a></p>`;
       body.querySelector('#bioCredits').onclick = e => {
         e.preventDefault();
@@ -2228,7 +2228,7 @@ async function start() {
 // ---------------------------------------------------------------- updates
 // The home screen app can stay open in the background for days, so it asks for the latest version number
 // whenever it comes back to the front, and offers to update when there is a newer one.
-const APP_VERSION = 10;
+const APP_VERSION = 11;
 let swReg = null, lastUpdateCheck = 0, updateOffered = false;
 async function checkForUpdate() {
   if (!navigator.onLine || Date.now() - lastUpdateCheck < 60 * 1000) return;

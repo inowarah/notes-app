@@ -45,27 +45,17 @@ export const BIO = [
   { id: 'phage', name: 'Bacteriophage', group: 'cells', file: 'bio/phage.svg', w: 585, h: 1000, credit: 'Servier Medical Art (CC BY 3.0)', labels: [] },
   { id: 'dna', name: 'DNA', group: 'cells', file: 'bio/dna.svg', w: 385, h: 1000, credit: 'James Lloyd (CC0)', labels: [] },
   // ---------------- plants
-  { id: 'flower', name: 'Flower parts', group: 'plants', svg: wrap(grad('fp', '#ffd0e4', '#f07aa8') + grad('fc', '#fff1a8', '#f2c33a'), `
-    <path d="M100 120v74" stroke="#4fae5a" stroke-width="7" stroke-linecap="round"/>
-    <path d="M100 160c-20-14-40-10-48 2 18 10 34 8 48-2zM100 176c18-14 36-12 44-2-16 10-30 10-44 2z" fill="#7fd08a" ${S}/>
-    <g fill="url(#fp)" ${S}><ellipse cx="62" cy="86" rx="30" ry="18" transform="rotate(-20 62 86)"/><ellipse cx="138" cy="86" rx="30" ry="18" transform="rotate(20 138 86)"/><ellipse cx="100" cy="46" rx="18" ry="30"/></g>
-    <path d="M70 116c10 10 50 10 60 0l-8-16H78z" fill="#7fd08a" ${S}/>
-    <path d="M100 100V62" stroke="#7a5ad6" stroke-width="4"/><circle cx="100" cy="60" r="6" fill="#7a5ad6"/>
-    <path d="M86 100l-8-30M114 100l8-30" stroke="#f2a33a" stroke-width="3"/><g fill="url(#fc)" ${S}><ellipse cx="78" cy="68" rx="5" ry="8"/><ellipse cx="122" cy="68" rx="5" ry="8"/></g>`),
-    labels: [[0.5, 0.15, 'r', 'Petal'], [0.5, 0.31, 'l', 'Stigma'], [0.61, 0.34, 'r', 'Anther'], [0.58, 0.42, 'r', 'Filament'], [0.37, 0.55, 'l', 'Sepal'], [0.5, 0.75, 'r', 'Stem'], [0.3, 0.8, 'l', 'Leaf']] },
-  { id: 'leaf', name: 'Leaf', group: 'plants', svg: wrap(grad('lf', '#b8f0a0', '#3fa04a'), `
-    <path d="M30 170C30 80 90 24 176 22c-4 86-56 148-146 148z" fill="url(#lf)" ${S}/>
-    <path d="M30 170C70 120 120 70 170 28" fill="none" ${S}/>
-    <path d="M70 124c-8-14-8-30 0-44M96 98c0-16 6-30 16-40M120 74c6-12 16-20 28-24M70 124c14 2 30-2 44-12M100 94c14 4 30 0 44-10" ${T}/>
-    <path d="M30 170l-12 14" stroke="#3a8a3a" stroke-width="6" stroke-linecap="round"/>`),
-    labels: [[0.5, 0.5, 'r', 'Midrib'], [0.35, 0.52, 'l', 'Veins'], [0.11, 0.9, 'l', 'Stalk (petiole)'], [0.75, 0.2, 'r', 'Leaf blade']] },
-  { id: 'roots', name: 'Plant with roots', group: 'plants', svg: wrap(grad('pt', '#b8f0a0', '#3fa04a'), `
-    <rect x="0" y="120" width="200" height="80" fill="#c99a6a" opacity=".45"/>
-    <path d="M100 120V40" stroke="#4fae5a" stroke-width="7" stroke-linecap="round"/>
-    <path d="M100 70c-20-20-50-16-58-2 20 14 40 14 58 2zM100 56c20-22 50-20 58-6-20 14-40 16-58 6z" fill="url(#pt)" ${S}/>
-    <circle cx="100" cy="30" r="14" fill="#ffd95a" ${S}/>
-    <path d="M100 120c0 20-10 40-30 58M100 124c4 22 18 40 36 52M100 130v50M84 150l-20 4M116 150l22-2" fill="none" stroke="#8a5a34" stroke-width="4" stroke-linecap="round"/>`),
-    labels: [[0.5, 0.15, 'r', 'Flower'], [0.3, 0.33, 'l', 'Leaf'], [0.5, 0.48, 'r', 'Stem'], [0.38, 0.85, 'l', 'Roots'], [0.95, 0.65, 'r', 'Soil']] },
+  { id: 'flowersection', name: 'Flower (inside)', group: 'plants', file: 'bio/flowersection.svg', w: 976, h: 1000, credit: 'Made for this app', labels: [[0.11, 0.29, 'l', 'Petal'], [0.287, 0.143, 'l', 'Anther'], [0.331, 0.342, 'l', 'Filament'], [0.278, 0.584, 'l', 'Sepal'], [0.419, 0.661, 'l', 'Receptacle'], [0.499, 0.877, 'r', 'Stem'], [0.499, 0.083, 'r', 'Stigma'], [0.499, 0.273, 'r', 'Style'], [0.531, 0.532, 'r', 'Ovule'], [0.561, 0.601, 'r', 'Ovary']] },
+  { id: 'leaf', name: 'Leaf', group: 'plants', file: 'bio/leaf.svg', w: 478, h: 1000, credit: 'Made for this app', labels: [[0.503, 0.398, 'l', 'Midrib'], [0.193, 0.474, 'l', 'Veins'], [0.399, 0.882, 'l', 'Petiole (leaf stalk)'], [0.446, 0.027, 'r', 'Tip'], [0.826, 0.352, 'r', 'Leaf blade'], [0.959, 0.262, 'r', 'Toothed edge']] },
+  { id: 'leafsection', name: 'Leaf (inside)', group: 'plants', file: 'bio/leafsection.svg', w: 1000, h: 585, credit: 'Made for this app', labels: [[0.086, 0.102, 'l', 'Cuticle'], [0.055, 0.147, 'l', 'Upper epidermis'], [0.076, 0.302, 'l', 'Palisade layer'], [0.097, 0.571, 'l', 'Spongy layer'], [0.496, 0.508, 'r', 'Xylem (water)'], [0.496, 0.61, 'r', 'Phloem (food)'], [0.917, 0.284, 'r', 'Chloroplasts'], [0.885, 0.779, 'r', 'Lower epidermis'], [0.717, 0.786, 'r', 'Guard cell'], [0.696, 0.795, 'r', 'Stoma']] },
+  { id: 'plant', name: 'Plant with roots', group: 'plants', file: 'bio/plant.svg', w: 683, h: 1000, credit: 'Frédéric Bouché (CC BY 4.0)', labels: [[0.5, 0.06, 'r', 'Leaves'], [0.5, 0.25, 'r', 'Stem'], [0.25, 0.33, 'l', 'Side roots'], [0.52, 0.78, 'r', 'Main root']] },
+  { id: 'maize', name: 'Maize (corn)', group: 'plants', file: 'bio/maize.svg', w: 557, h: 1000, credit: 'Guillaume Lobet (CC BY 4.0)', labels: [[0.75, 0.2, 'r', 'Leaf'], [0.45, 0.45, 'l', 'Stem'], [0.4, 0.85, 'l', 'Roots']] },
+  { id: 'nicotiana', name: 'Potted plant', group: 'plants', file: 'bio/nicotiana.svg', w: 671, h: 1000, credit: 'Connor Tansley (CC BY 4.0)', labels: [] },
+  { id: 'yamflower', name: 'Flower (yam)', group: 'plants', file: 'bio/yamflower.svg', w: 833, h: 1000, credit: 'DBCLS (CC BY 4.0)', labels: [] },
+  { id: 'rootsection', name: 'Root (inside)', group: 'plants', file: 'bio/rootsection.svg', w: 1000, h: 1000, credit: 'Frédéric Bouché (CC BY 4.0)', labels: [] },
+  { id: 'moss', name: 'Moss', group: 'plants', file: 'bio/moss.svg', w: 675, h: 1000, credit: 'James Lloyd (CC0)', labels: [] },
+  { id: 'cycad', name: 'Cycad (palm-like plant)', group: 'plants', file: 'bio/cycad.svg', w: 834, h: 1000, credit: 'DBCLS (CC BY 4.0)', labels: [] },
+  { id: 'ginkgo', name: 'Ginkgo branch', group: 'plants', file: 'bio/ginkgo.svg', w: 1000, h: 987, credit: 'DBCLS (CC BY 4.0)', labels: [] },
 ];
 
 export const GROUPS = [['body', '🦴 Body'], ['cells', '🔬 Cells & tiny life'], ['plants', '🌱 Plants']];

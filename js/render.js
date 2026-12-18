@@ -359,6 +359,7 @@ export function drawImageItem(g, it, onload) {
   g.translate(it.x + it.w / 2, it.y + it.h / 2);
   if (it.rot) g.rotate(it.rot);
   if (it.look === 'pencil') g.filter = PENCIL_FILTER;
+  if (it.look === 'line') g.globalCompositeOperation = 'multiply'; // white paper of the drawing disappears
   g.drawImage(img, -it.w / 2, -it.h / 2, it.w, it.h);
   g.restore();
 }

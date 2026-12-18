@@ -9,3 +9,5 @@ These drawings are free to share and change under their licences. Some were crop
 - **skull**: "Human skull side simplified (bones)", public domain (Wikimedia Commons).
 - **prokaryote**: "Average prokaryote cell" by Mariana Ruiz Villarreal (LadyofHats), public domain, via Bioicons.
 - **dna**: "DNA double helix" by James Lloyd, CC0, via Bioicons.
+- **Plants**: flowersection, leaf, leafsection drawn for this app. plant, rootsection by Frédéric Bouché (CC BY 4.0); maize by Guillaume Lobet (CC BY 4.0); nicotiana by Connor Tansley (CC BY 4.0); yamflower, cycad, ginkgo by DBCLS (CC BY 4.0); moss by James Lloyd (CC0). All via Bioicons.
+- **bio/line/**: pencil line drawings made for this app from the pictures above (same licences).
