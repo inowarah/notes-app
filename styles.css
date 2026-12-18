@@ -2,6 +2,17 @@
 @font-face { font-family: 'Fredoka'; font-weight: 600; src: url(fonts/fredoka-600.woff2) format('woff2'); font-display: swap; }
 @font-face { font-family: 'Patrick Hand'; font-weight: 400; src: url(fonts/patrick-hand.woff2) format('woff2'); font-display: swap; }
 @font-face { font-family: 'Caveat'; font-weight: 600; src: url(fonts/caveat-600.woff2) format('woff2'); font-display: swap; }
+@font-face { font-family: 'Indie Flower'; src: url(fonts/indie-flower.woff2) format('woff2'); font-display: swap; }
+@font-face { font-family: 'Shadows Into Light'; src: url(fonts/shadows-into-light.woff2) format('woff2'); font-display: swap; }
+@font-face { font-family: 'Kalam'; src: url(fonts/kalam.woff2) format('woff2'); font-display: swap; }
+@font-face { font-family: 'Comic Neue'; font-weight: 700; src: url(fonts/comic-neue-700.woff2) format('woff2'); font-display: swap; }
+@font-face { font-family: 'Nunito'; src: url(fonts/nunito.woff2) format('woff2'); font-display: swap; }
+@font-face { font-family: 'Gaegu'; src: url(fonts/gaegu.woff2) format('woff2'); font-display: swap; }
+@font-face { font-family: 'Pacifico'; src: url(fonts/pacifico.woff2) format('woff2'); font-display: swap; }
+@font-face { font-family: 'Cairo'; src: url(fonts/cairo-latin.woff2) format('woff2'); unicode-range: U+0000-02FF, U+2000-206F; font-display: swap; }
+@font-face { font-family: 'Cairo'; src: url(fonts/cairo-arabic.woff2) format('woff2'); unicode-range: U+0600-06FF, U+0750-077F, U+0870-08FF, U+FB50-FDFF, U+FE70-FEFF; font-display: swap; }
+@font-face { font-family: 'Tajawal'; src: url(fonts/tajawal-latin.woff2) format('woff2'); unicode-range: U+0000-02FF, U+2000-206F; font-display: swap; }
+@font-face { font-family: 'Tajawal'; src: url(fonts/tajawal-arabic.woff2) format('woff2'); unicode-range: U+0600-06FF, U+0750-077F, U+0870-08FF, U+FB50-FDFF, U+FE70-FEFF; font-display: swap; }
 
 :root {
   --ink: #2b2b3a;
@@ -197,3 +208,13 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
   .lib-actions .pill-btn { height: 40px; padding: 0 14px; font-size: 15px; }
   .brand { font-size: 22px; }
 }
+
+.font-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.font-opt { padding: 8px 10px; border-radius: 14px; background: #f7f4ff; text-align: left; font-size: 22px; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.font-opt.on { outline: 2.5px solid var(--ink); }
+.mode-list { display: flex; flex-direction: column; gap: 6px; }
+.mode-opt { display: flex; gap: 10px; align-items: center; text-align: left; padding: 10px 12px; border-radius: 14px; background: #f7f4ff; font-size: 16px; }
+.mode-opt small { display: block; color: var(--muted); font-size: 13px; }
+.mode-opt.on { background: linear-gradient(135deg, #efe7ff, #ffe6f1); outline: 2.5px solid var(--accent); }
+.popover.magic-pop { right: auto; left: max(14px, env(safe-area-inset-left)); top: auto; transform: none; bottom: calc(max(16px, env(safe-area-inset-bottom)) + 62px); }
+@media (max-width: 560px) { .popover.magic-pop { left: 10px; right: 10px; bottom: calc(max(8px, env(safe-area-inset-bottom)) + 120px); } }

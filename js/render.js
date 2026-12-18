@@ -156,7 +156,23 @@ export const TEXT_STYLES = {
   list: { label: 'Bullets', font: '400 {s}px "Patrick Hand", "Comic Sans MS", sans-serif', size: 28, lh: 1.35 },
   hand: { label: 'Script', font: '600 {s}px Caveat, cursive', size: 38, lh: 1.15 },
 };
-export const fontFor = t => TEXT_STYLES[t.style].font.replace('{s}', t.size);
+// Fonts she can pick for typed text (and for handwriting turned into text)
+export const FONTS = {
+  neat: { label: 'Neat print', css: '400 {s}px "Patrick Hand", sans-serif' },
+  kalam: { label: 'Kalam', css: '400 {s}px Kalam, cursive' },
+  indie: { label: 'Indie Flower', css: '400 {s}px "Indie Flower", cursive' },
+  shadows: { label: 'Shadows', css: '400 {s}px "Shadows Into Light", cursive' },
+  caveat: { label: 'Caveat', css: '600 {s}px Caveat, cursive' },
+  gaegu: { label: 'Gaegu', css: '400 {s}px Gaegu, cursive' },
+  comic: { label: 'Comic', css: '700 {s}px "Comic Neue", sans-serif' },
+  pacifico: { label: 'Pacifico', css: '400 {s}px Pacifico, cursive', scale: 0.85 },
+  fredoka: { label: 'Rounded', css: '500 {s}px Fredoka, sans-serif' },
+  nunito: { label: 'Clean', css: '400 {s}px Nunito, sans-serif' },
+  cairo: { label: 'Cairo عربي', css: '400 {s}px Cairo, sans-serif' },
+  tajawal: { label: 'Tajawal عربي', css: '400 {s}px Tajawal, sans-serif' },
+};
+export const fontFor = t => (t.font && FONTS[t.font] ? FONTS[t.font].css : TEXT_STYLES[t.style].font).replace('{s}', t.size);
+export const isRtl = s => /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/.test(s || '');
 
 function wrap(g, text, maxW) {
   const out = [];
@@ -191,7 +207,9 @@ export function drawText(g, t) {
   const lines = wrap(g, t.text || '', maxW - padL - (t.style === 'pill' ? 52 : 0));
   const h = lines.length * lh + (t.style === 'pill' ? 18 : 6);
   const textW = Math.max(...lines.map(l => g.measureText(l).width), 10);
-  textBoxes.set(t, { x, y, w: t.w, h });
+  textBoxes.set(t, { x, y, w: t.w, h, textW });
+  const rtl = isRtl(t.text) && (t.style === 'note' || t.style === 'hand');
+  if (rtl) { g.direction = 'rtl'; g.textAlign = 'right'; x = x + maxW; }
 
   if (t.style === 'pill') {
     const pw = Math.min(maxW, textW + padL + 52);

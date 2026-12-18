@@ -1,8 +1,8 @@
 import * as store from './store.js';
 import { icon, fillIcons } from './icons.js';
-import { recognizeShape, smooth, straightenHighlight, tidyWriting, bbox, pathLength } from './tidy.js';
+import { recognizeShape, smooth, straightenHighlight, tidyWriting, writingLines, bbox, pathLength } from './tidy.js';
 import {
-  PAGE_W, A4_H, PAPERS, PATTERNS, TEXT_STYLES, fontFor, drawPaper, drawItem, drawStroke, drawTape,
+  PAGE_W, A4_H, PAPERS, PATTERNS, TEXT_STYLES, FONTS, fontFor, isRtl, drawPaper, drawItem, drawStroke, drawTape,
   itemBounds, hitItem, transformItem, getImg, preloadImages,
 } from './render.js';
 import * as stk from './stickers.js';
@@ -23,7 +23,7 @@ const COVER_EMOJI = ['🌸', '🧠', '🫀', '🔬', '📚', '🌈', '🦋', '�
 const coverCss = c => `linear-gradient(150deg, ${c[0]}, ${c[1]})`;
 
 const DEFAULTS = {
-  neat: false, neatStrength: 'gentle', finger: 'auto', eraseAll: false,
+  neat: false, neatMode: 'text', font: 'kalam', lang: 'en', neatStrength: 'gentle', finger: 'auto', eraseAll: false,
   pen: { color: '#2b2b3a', size: 4, thin: 0.35 },
   hl: { color: '#ffe066', size: 26 },
   tape: { color: '#ffb3c7', pattern: 'stripes' },
@@ -611,9 +611,10 @@ function finishInk(g) {
   if (!it.pts.length) return;
   if (g.shape) { it.pts = g.shape.pts; it.shape = g.shape.kind; }
   else if (S.neat && it.tool === 'pen') {
-    const sh = recognizeShape(it.pts, { minSize: 90 });
+    const big = S.neatMode === 'text' ? 200 : 90; // letters like "o" must not become circles
+    const sh = recognizeShape(it.pts, { minSize: big });
     if (sh && sh.kind !== 'line') { it.pts = sh.pts; it.shape = sh.kind; }
-    else if (sh && sh.kind === 'line' && pathLength(it.pts) > 120) { it.pts = sh.pts; it.shape = 'line'; }
+    else if (sh && sh.kind === 'line' && pathLength(it.pts) > big + 30) { it.pts = sh.pts; it.shape = 'line'; }
     else it.pts = smooth(it.pts, 0.6);
   } else if (S.neat && it.tool === 'hl') {
     const st = straightenHighlight(it.pts);
@@ -621,6 +622,10 @@ function finishInk(g) {
   }
   commit(pv, [...pv.page.items, it], 'ink');
   if (S.neat && it.tool === 'pen' && !it.shape) queueTidy(pv, it.id);
+  else if (S.neat && S.neatMode === 'text' && it.tool === 'pen' && it.shape === 'line' && tidyQ && tidyQ.pv === pv) {
+    // a short straight stroke can be a letter (l, 1, t): let the text reader see it too
+    if (pathLength(it.pts) < 120) { it.shape = undefined; queueTidy(pv, it.id); }
+  }
 }
 
 // ---------------------------------------------------------------- eraser
@@ -653,7 +658,7 @@ function queueTidy(pv, id) {
   tidyQ.ids.add(id);
   armTidy();
 }
-function armTidy() { if (!tidyQ) return; clearTimeout(tidyQ.timer); tidyQ.timer = setTimeout(flushTidy, 1100); }
+function armTidy() { if (!tidyQ) return; clearTimeout(tidyQ.timer); tidyQ.timer = setTimeout(flushTidy, S.neatMode === 'text' ? 1400 : 1100); }
 function holdTidy() { if (tidyQ) clearTimeout(tidyQ.timer); }
 function releaseTidy() { if (tidyQ) armTidy(); }
 function cancelTidy() { if (tidyQ) clearTimeout(tidyQ.timer); tidyQ = null; }
@@ -662,10 +667,85 @@ function flushTidy() {
   const { pv, ids } = tidyQ;
   clearTimeout(tidyQ.timer);
   tidyQ = null;
-  runTidy(pv, ids, false);
+  if (S.neatMode === 'text') convertToText(pv, ids, false); else runTidy(pv, ids, false);
 }
 
-function runTidy(pv, ids, announce = true) {
+// ---------------------------------------------------------------- handwriting -> typed text
+// Uses Google's free handwriting reader (the same one used by its on-screen keyboards).
+// Only the pen lines are sent, never the rest of the notes. Needs internet.
+const READER = 'https://inputtools.google.com/request?ime=handwriting&app=mobilesearch&cs=1&oe=UTF-8';
+async function readHandwriting(strokes, lang) {
+  const b = bbox(strokes.flatMap(s => s.pts));
+  const ink = strokes.map(s => [s.pts.map(p => Math.round(p[0] - b.x)), s.pts.map(p => Math.round(p[1] - b.y)), []]);
+  const body = { options: 'enable_pre_space', requests: [{ writing_guide: { writing_area_width: Math.round(b.w + 20), writing_area_height: Math.round(b.h + 20) }, ink, language: lang }] };
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 8000);
+  try {
+    const r = await fetch(READER, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ctl.signal });
+    const j = await r.json();
+    if (j[0] !== 'SUCCESS') throw new Error('reader said no');
+    return (j[1][0][1][0] || '').trim();
+  } finally { clearTimeout(timer); }
+}
+
+const measureCtx = document.createElement('canvas').getContext('2d');
+function textWidth(item) {
+  measureCtx.font = fontFor(item);
+  return Math.max(...item.text.split('\n').map(l => measureCtx.measureText(l).width));
+}
+
+async function convertToText(pv, ids, announce = true) {
+  const strokes = pv.page.items.filter(it => ids.has(it.id) && it.type === 'stroke' && it.tool === 'pen');
+  const lines = writingLines(strokes);
+  if (!lines.length) { if (announce) toast('Select some handwriting first'); return; }
+  const lang = S.lang;
+  let results;
+  try {
+    results = await Promise.all(lines.map(l => readHandwriting(l, lang)));
+  } catch (e) {
+    console.warn(e);
+    runTidy(pv, ids, false, 'No internet, so I tidied your writing instead of typing it');
+    return;
+  }
+  let items = pv.page.items;
+  const removed = new Set();
+  const added = [];
+  lines.forEach((line, i) => {
+    const text = results[i];
+    if (!text) return;
+    const pts = line.flatMap(s => s.pts);
+    const ys = pts.map(p => p[1]).sort((a, b) => a - b);
+    const b = bbox(pts);
+    const core = ys[Math.floor(ys.length * 0.9)] - ys[Math.floor(ys.length * 0.1)];
+    const font = S.font;
+    const size = Math.round(Math.max(22, Math.min(90, Math.max(core * 1.35, b.h * 0.75))) / (FONTS[font].scale || 1));
+    const colors = line.map(s => s.color);
+    const color = colors.sort((a, c) => colors.filter(x => x === c).length - colors.filter(x => x === a).length)[0];
+    const rtl = isRtl(text);
+    // carry on an earlier line of typed text if this writing continues it
+    const prev = [...items].reverse().find(it => it.type === 'text' && it.conv && !removed.has(it.id)
+      && Math.abs(it.y - (b.y + b.h - it.size * 1.05)) < it.size * 0.7
+      && (rtl ? Math.abs((it.x + it.w - textWidth(it)) - (b.x + b.w)) < it.size * 2.5 : Math.abs(it.x + textWidth(it) - b.x) < it.size * 2.5));
+    if (prev) {
+      const joined = { ...prev, text: prev.text + ' ' + text };
+      joined.w = Math.max(prev.w, Math.min(PAGE_W - prev.x - 10, textWidth(joined) + 30));
+      items = items.map(it => (it.id === prev.id ? joined : it));
+    } else {
+      const item = { id: uid(), type: 'text', style: 'note', conv: true, font, color, size, text, x: b.x, y: b.y + b.h - size * 1.05, w: 100 };
+      item.w = Math.max(80, Math.min(PAGE_W - 10 - b.x, textWidth(item) + 30));
+      if (rtl) { item.w = Math.max(item.w, b.w); item.x = Math.max(10, b.x + b.w - item.w); }
+      added.push(item);
+    }
+    line.forEach(s => removed.add(s.id));
+  });
+  if (!removed.size) { if (announce) toast('Sorry, I could not read that'); return; }
+  items = [...items.filter(it => !removed.has(it.id)), ...added];
+  if (sel && sel.pv === pv) clearSelection();
+  commit(pv, items, 'convert');
+  toast('🔤 Turned into text', { label: 'Undo', fn: undo });
+}
+
+function runTidy(pv, ids, announce = true, doneMsg = '✨ Tidied your writing') {
   const strokes = pv.page.items.filter(it => ids.has(it.id) && it.type === 'stroke');
   const reference = pv.page.items.filter(it => it.type === 'stroke' && !ids.has(it.id) && it.tidied);
   const strength = S.neatStrength === 'strong' ? 1 : 0.65;
@@ -706,7 +786,7 @@ function runTidy(pv, ids, announce = true) {
       });
       commit(pv, items, 'tidy');
       if (sel && sel.pv === pv) placeSelBox();
-      toast('✨ Tidied your writing', { label: 'Undo', fn: undo });
+      toast(doneMsg, { label: 'Undo', fn: undo });
     }
   };
   requestAnimationFrame(frame);
@@ -716,12 +796,32 @@ function setNeat(on) {
   S.neat = on; saveSettings();
   const m = $('#magic');
   m.classList.toggle('on', on);
-  m.querySelector('.magic-state').textContent = on ? (S.neatStrength === 'strong' ? 'STRONG' : 'ON') : 'OFF';
+  m.querySelector('.magic-state').textContent = on ? (S.neatMode === 'text' ? 'TEXT' : 'TIDY') : 'OFF';
 }
-$('#magic').onclick = () => {
-  setNeat(!S.neat);
-  toast(S.neat ? '✨ Neat writing is on. Write a few words, then pause.' : 'Neat writing is off');
-};
+function fontGrid(current) {
+  return `<div class="font-grid">${Object.entries(FONTS).map(([k, f]) => `<button class="font-opt ${k === current ? 'on' : ''}" data-font="${k}" style="font:${f.css.replace('{s}', Math.round(22 * (f.scale || 1))).replace(/"/g, "'")}">${f.label.includes('عربي') ? 'مرحبا ' + f.label.split(' ')[0] : f.label}</button>`).join('')}</div>`;
+}
+function magicPopover() {
+  const pop = $('#toolOpts');
+  pop.classList.add('magic-pop');
+  pop.innerHTML = `<h4>✨ Neat writing</h4><div class="mode-list">
+      <button class="mode-opt ${S.neat && S.neatMode === 'text' ? 'on' : ''}" data-m="text">🔤<span>Turn into typed text<small>Write, pause, and it becomes neat text in your font</small></span></button>
+      <button class="mode-opt ${S.neat && S.neatMode === 'tidy' ? 'on' : ''}" data-m="tidy">✍️<span>Tidy my handwriting<small>Keeps your writing, makes it straight and even</small></span></button>
+      <button class="mode-opt ${!S.neat ? 'on' : ''}" data-m="off">⏸️<span>Off</span></button></div>
+    <h4>Font</h4>${fontGrid(S.font)}
+    <h4>I write in</h4><div class="seg"><button data-l="en" class="${S.lang === 'en' ? 'on' : ''}">English</button><button data-l="ar" class="${S.lang === 'ar' ? 'on' : ''}">العربية</button></div>
+    <p style="color:var(--muted);font-size:13px;line-height:1.4">Typed text needs internet: your pen lines are read by Google's handwriting reader. Tidy works offline.</p>`;
+  showPopover();
+  pop.querySelectorAll('[data-m]').forEach(b => (b.onclick = () => {
+    const m = b.dataset.m;
+    if (m === 'off') setNeat(false); else { S.neatMode = m; setNeat(true); if (tool !== 'pen') setTool('pen'); }
+    magicPopover();
+    if (m !== 'off') toast(m === 'text' ? '🔤 Write a few words, then pause.' : '✍️ Write a few words, then pause.');
+  }));
+  pop.querySelectorAll('[data-font]').forEach(b => (b.onclick = () => { S.font = b.dataset.font; if (S.font === 'cairo' || S.font === 'tajawal') S.lang = 'ar'; saveSettings(); magicPopover(); }));
+  pop.querySelectorAll('[data-l]').forEach(b => (b.onclick = () => { S.lang = b.dataset.l; saveSettings(); magicPopover(); }));
+}
+$('#magic').onclick = () => { if (!$('#toolOpts').hidden && $('#toolOpts').classList.contains('magic-pop')) hidePopover(); else magicPopover(); };
 
 // ---------------------------------------------------------------- selection
 function finishLasso(pv, path) {
@@ -771,7 +871,9 @@ function select(pv, ids) {
   bar.className = 'selbar';
   const hasInk = items.some(it => it.type === 'stroke' && it.tool === 'pen');
   const canColor = items.some(it => it.type !== 'image');
-  bar.innerHTML = `${hasInk ? `<button data-a="tidy">✨ Tidy</button>` : ''}
+  const hasText = items.some(it => it.type === 'text');
+  bar.innerHTML = `${hasInk ? `<button data-a="totext">🔤 Text</button><button data-a="tidy">✨ Tidy</button>` : ''}
+    ${hasText ? `<button data-a="font" style="font-weight:600">Aa</button>` : ''}
     ${canColor ? `<button data-a="color">${icon('palette')}</button>` : ''}
     <button data-a="dup" title="Copy">${icon('copy')}</button>
     <button data-a="front" title="Bring to front">${icon('front')}</button>
@@ -785,6 +887,10 @@ function select(pv, ids) {
     const keep = pv.page.items.filter(it => !sel.ids.has(it.id));
     commit(pv, [...keep, ...selItems()], 'front');
   };
+  const tt = bar.querySelector('[data-a=totext]');
+  if (tt) tt.onclick = () => convertToText(pv, new Set(sel.ids), true);
+  const fb = bar.querySelector('[data-a=font]');
+  if (fb) fb.onclick = () => fontPopover();
   const tb = bar.querySelector('[data-a=tidy]');
   if (tb) tb.onclick = () => runTidy(pv, new Set(sel.ids), true);
   const cb = bar.querySelector('[data-a=color]');
@@ -889,8 +995,29 @@ function deleteSelection() {
   commit(pv, pv.page.items.filter(it => !ids.has(it.id)), 'delete');
 }
 
+function fontPopover() {
+  const pop = $('#toolOpts');
+  _hp();
+  const cur = selItems().find(it => it.type === 'text');
+  pop.innerHTML = `<h4>Font</h4>${fontGrid(cur && cur.font)}`;
+  showPopover();
+  pop.querySelectorAll('[data-font]').forEach(b => (b.onclick = () => {
+    const f = b.dataset.font, pv = sel.pv;
+    const items = pv.page.items.map(it => {
+      if (!sel.ids.has(it.id) || it.type !== 'text') return it;
+      const n = { ...it, font: f, style: it.style === 'title' || it.style === 'pill' || it.style === 'badge' || it.style === 'list' ? it.style : 'note' };
+      if (n.style === 'note') n.w = Math.max(it.w, Math.min(PAGE_W - it.x - 10, textWidth(n) + 30));
+      return n;
+    });
+    commit(pv, items, 'font');
+    placeSelBox();
+    fontPopover();
+  }));
+}
+
 function recolorPopover(anchor) {
   const pop = $('#toolOpts');
+  _hp();
   pop.innerHTML = `<h4>Change colour</h4>${swatchesHtml([...PEN_COLORS, ...HL_COLORS], null)}`;
   showPopover();
   pop.querySelectorAll('[data-color]').forEach(b => (b.onclick = () => {
@@ -911,6 +1038,7 @@ function createText(pv, pt) {
     id: uid(), type: 'text', style: st, color: S.text.color, size, text: '',
     x, y: Math.max(10, pt[1] - size * 0.8), w: st === 'title' ? Math.min(880, PAGE_W - x - 30) : Math.min(st === 'pill' ? 480 : 620, PAGE_W - x - 30),
   };
+  if (st === 'note' && S.text.font && S.text.font !== 'neat') item.font = S.text.font;
   if (st === 'badge') item.num = pv.page.items.filter(it => it.type === 'text' && it.style === 'badge').length + 1;
   editText(pv, item, true);
 }
@@ -933,6 +1061,7 @@ function editText(pv, item, isNew = false) {
     paddingLeft: padL * scale + 'px', paddingTop: (item.style === 'pill' ? 9 : 0) * scale + 'px',
   });
   ta.placeholder = 'Type here…';
+  ta.dir = 'auto';
   const grow = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 4 + 'px'; };
   ta.addEventListener('input', grow);
   ta.addEventListener('blur', () => setTimeout(() => { if (editing && editing.ta === ta) finishTextEdit(); }, 120));
@@ -1002,7 +1131,8 @@ function swatchesHtml(colors, current, custom = true) {
   return `<div class="swatches">${colors.map(c => `<button class="sw ${c === current ? 'on' : ''}" data-color="${c}" style="background:${c}"></button>`).join('')}${custom ? `<label class="sw custom" title="Any colour"><input type="color" data-custom value="${current || '#000000'}"></label>` : ''}</div>`;
 }
 function showPopover() { $('#toolOpts').hidden = false; }
-function hidePopover() { $('#toolOpts').hidden = true; }
+const _hp = () => $('#toolOpts').classList.remove('magic-pop');
+function hidePopover() { $('#toolOpts').hidden = true; _hp(); }
 
 function toolOptions(t) {
   const pop = $('#toolOpts');
@@ -1024,13 +1154,15 @@ function toolOptions(t) {
       <h4>Pattern</h4><div class="row">${TAPE_PATTERNS.map(p => `<button class="chip ${S.tape.pattern === p ? 'on' : ''}" data-pattern="${p}">${p}</button>`).join('')}</div>
       <p style="color:var(--muted);font-size:14px">Drag across the page to stick a strip of tape.</p>`;
   } else if (t === 'text') {
-    html = `<h4>Text style</h4><div class="style-list">${Object.entries(TEXT_STYLES).map(([k, v]) => `<button class="style-item ${S.text.style === k ? 'on' : ''}" data-style="${k}" style="font:${v.font.replace('{s}', k === 'title' ? 22 : k === 'hand' ? 24 : 17)}">${v.label}</button>`).join('')}</div>
+    html = `<h4>Text style</h4><div class="style-list">${Object.entries(TEXT_STYLES).map(([k, v]) => `<button class="style-item ${S.text.style === k ? 'on' : ''}" data-style="${k}" style="font:${v.font.replace('{s}', k === 'title' ? 22 : k === 'hand' ? 24 : 17).replace(/"/g, "'")}">${v.label}</button>`).join('')}</div>
       <h4>Colour</h4>${swatchesHtml(PEN_COLORS, S.text.color)}
+      ${S.text.style === 'note' ? `<h4>Font</h4>${fontGrid(S.text.font || 'neat')}` : ''}
       <p style="color:var(--muted);font-size:14px">Tap the page to type. Tap text again to change it.</p>`;
   } else if (t === 'lasso') {
     html = `<h4>Select</h4><p style="font-size:15px;line-height:1.45">Draw a loop around writing or stickers to move, resize, recolour, copy or ✨ tidy them. Tap a sticker or text to pick just that one.</p>`;
   }
   pop.innerHTML = html;
+  _hp();
   showPopover();
   const conf = S[t];
   pop.querySelectorAll('[data-color]').forEach(b => (b.onclick = () => { conf.color = b.dataset.color; saveSettings(); updateToolDots(); renderQuickPens(); toolOptions(t); }));
@@ -1044,6 +1176,7 @@ function toolOptions(t) {
   const ea = pop.querySelector('[data-eall]');
   if (ea) ea.onchange = () => { S.eraseAll = ea.checked; saveSettings(); };
   pop.querySelectorAll('[data-pattern]').forEach(b => (b.onclick = () => { S.tape.pattern = b.dataset.pattern; saveSettings(); toolOptions(t); }));
+  pop.querySelectorAll('[data-font]').forEach(b => (b.onclick = () => { S.text.font = b.dataset.font; saveSettings(); toolOptions(t); }));
   pop.querySelectorAll('[data-style]').forEach(b => (b.onclick = () => { S.text.style = b.dataset.style; S.text.size = null; saveSettings(); toolOptions(t); }));
 }
 
@@ -1260,7 +1393,7 @@ $('#btnAdd').onclick = () => {
 // ---------------------------------------------------------------- settings
 $('#btnSettings').onclick = () => {
   const s = openSheet(`<h2>Settings</h2>
-    <div class="toggle"><span>✨ Neat writing<small>Tidies your handwriting by itself when you pause: straightens lines, lines words up, evens out sizes and smooths wobbles.</small></span><input type="checkbox" id="stNeat" ${S.neat ? 'checked' : ''}></div>
+    <div class="toggle"><span>✨ Neat writing<small>When you pause, turns your handwriting into typed text, or tidies it. Choose which with the ✨ button.</small></span><input type="checkbox" id="stNeat" ${S.neat ? 'checked' : ''}></div>
     <div class="toggle"><span>How much tidying</span><div class="seg" id="stStrength"><button data-v="gentle">Gentle</button><button data-v="strong">Strong</button></div></div>
     <div class="toggle"><span>Drawing with fingers<small>“Auto” lets fingers draw until a stylus is used, then fingers scroll instead (so your hand on the screen doesn’t draw).</small></span><div class="seg" id="stFinger"><button data-v="auto">Auto</button><button data-v="draw">Draw</button><button data-v="scroll">Scroll</button></div></div>
     <p style="color:var(--muted);line-height:1.5;font-size:14px">Tip: hold your pen still at the end of a line, circle or box for a moment and it turns into a neat shape.<br>Your notes are saved on this device. Use “Back up” in the share menu now and then to keep a copy.</p>`);
@@ -1440,7 +1573,7 @@ function welcomeBook() {
     I('Sparkles', 520, 50, 90),
     T('pill', 'Your tools', 70, 190, '#8b5cf6', 300),
     T('badge', 'Pen & highlighters: tap a tool twice for colours and sizes', 70, 260, '#8b5cf6', 820, { num: 1 }),
-    T('badge', 'The ✨ Neat writing button tidies your handwriting', 70, 335, '#8b5cf6', 820, { num: 2 }),
+    T('badge', 'The ✨ button turns your handwriting into neat text', 70, 335, '#8b5cf6', 820, { num: 2 }),
     T('badge', 'Stickers, washi tape and photo cut-outs', 70, 410, '#8b5cf6', 820, { num: 3 }),
     T('badge', 'Open a PDF to highlight and write on it', 70, 485, '#8b5cf6', 820, { num: 4 }),
     HL(108, 290, 357, '#ffe066'),
@@ -1468,7 +1601,7 @@ async function start() {
   renderQuickPens();
   updateToolDots();
   store.askPersistentStorage();
-  await Promise.all(['600 20px Fredoka', '500 20px Fredoka', '400 20px "Patrick Hand"', '600 20px Caveat'].map(f => document.fonts.load(f).catch(() => {})));
+  await Promise.all(['600 20px Fredoka', '500 20px Fredoka', '400 20px "Patrick Hand"', '600 20px Caveat', ...Object.values(FONTS).map(f => f.css.replace('{s}', 20))].map(f => document.fonts.load(f).catch(() => {})));
   if (!localStorage.getItem('petal-started')) {
     localStorage.setItem('petal-started', '1');
     const list = await store.listBooks();

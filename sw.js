@@ -1,10 +1,12 @@
 // Keeps a copy of the app on the device so it opens without internet.
-const CACHE = 'petal-notes-v1';
+const CACHE = 'petal-notes-v2';
 const FILES = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
   'js/app.js', 'js/store.js', 'js/tidy.js', 'js/render.js', 'js/stickers.js', 'js/icons.js',
   'vendor/perfect-freehand.mjs', 'vendor/pdf.min.mjs', 'vendor/pdf.worker.min.mjs', 'vendor/pdf-lib.min.mjs',
   'fonts/fredoka-500.woff2', 'fonts/fredoka-600.woff2', 'fonts/patrick-hand.woff2', 'fonts/caveat-600.woff2',
+  'fonts/indie-flower.woff2', 'fonts/shadows-into-light.woff2', 'fonts/kalam.woff2', 'fonts/comic-neue-700.woff2', 'fonts/nunito.woff2', 'fonts/gaegu.woff2', 'fonts/pacifico.woff2',
+  'fonts/cairo-latin.woff2', 'fonts/cairo-arabic.woff2', 'fonts/tajawal-latin.woff2', 'fonts/tajawal-arabic.woff2',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png',
 ];
 self.addEventListener('install', e => {

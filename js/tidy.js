@@ -177,14 +177,30 @@ function transformPts(pts, fn) { return pts.map(p => { const [x, y] = fn(p[0], p
 // Groups writing strokes into lines, then words, and makes them neat.
 // strokes: array of stroke items. Returns Map(id -> new pts).
 // reference: other strokes already on the page (not moved) used to find the line's baseline.
+export function writingLines(strokes) {
+  const info = strokes
+    .filter(s => s.tool === 'pen' && !s.shape && s.pts.length > 0)
+    .map(s => ({ s, b: bbox(s.pts) }))
+    .filter(o => o.b.h < 260 && o.b.w < 900);
+  return groupLines(info).map(ln => ln.items.map(o => o.s));
+}
+
 export function tidyWriting(strokes, { strength = 1, reference = [] } = {}) {
   const result = new Map();
   const info = strokes
     .filter(s => s.tool === 'pen' && !s.shape && s.pts.length > 1)
     .map(s => ({ s, b: bbox(s.pts) }))
-    .filter(o => o.b.h < 140 && o.b.w < 500); // drawings are left alone
+    .filter(o => o.b.h < 260 && o.b.w < 900); // big drawings are left alone
   if (!info.length) return result;
 
+  const lines = groupLines(info);
+  for (const ln of lines) {
+    tidyLine(ln, strength, reference, result);
+  }
+  return result;
+}
+
+function groupLines(info) {
   // --- group into lines, following the order things were written in.
   // A stroke continues a line when it sits next to that line's nearest stroke,
   // so sloping lines stay together; a jump back to the left and down starts a new line.
@@ -215,8 +231,11 @@ export function tidyWriting(strokes, { strength = 1, reference = [] } = {}) {
     best.items.push(o);
     best.hMed = Math.max(12, median(best.items.map(i => i.b.h)));
   }
+  return lines;
+}
 
-  for (const ln of lines) {
+function tidyLine(ln, strength, reference, result) {
+  {
     let pts = new Map(ln.items.map(o => [o.s.id, smooth(o.s.pts, strength)]));
     const all = () => [...pts.values()].flat();
 
@@ -255,7 +274,7 @@ export function tidyWriting(strokes, { strength = 1, reference = [] } = {}) {
     // baseline: from already-tidied writing on this line if there is some, else the median
     let baseline = median(words.map(w => w.base));
     const refs = reference.filter(r => r.tool === 'pen' && !r.shape).map(r => bbox(r.pts))
-      .filter(b => b.h < 140 && Math.abs(b.y + b.h - baseline) < lineH * 0.6);
+        .filter(b => b.h < 260 && Math.abs(b.y + b.h - baseline) < lineH * 0.6);
     if (refs.length >= 2) baseline = median(refs.map(b => b.y + b.h * 0.9));
     const targetH = median(words.map(w => w.h));
 
