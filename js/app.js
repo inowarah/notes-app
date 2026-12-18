@@ -6,6 +6,7 @@ import {
   itemBounds, hitItem, transformItem, getImg, preloadImages,
 } from './render.js';
 import * as stk from './stickers.js';
+import * as onedrive from './onedrive.js';
 import { CHART_COLORS } from './render.js';
 
 const $ = s => document.querySelector(s);
@@ -107,6 +108,8 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
 async function showLibrary() {
   $('#editor').hidden = true;
   $('#library').hidden = false;
+  showBackupBanner();
+  if (onedrive.available()) autoBackup();
   const books = await store.listBooks();
   const el = $('#books');
   el.innerHTML = '';
@@ -130,7 +133,7 @@ function bookMenu(m) {
   const s = openSheet(`<h2>${esc(m.title)}</h2><div class="menu-list">
     <button class="menu-item" data-a="rename"><span class="mi-ico">✏️</span>Rename</button>
     <button class="menu-item" data-a="cover"><span class="mi-ico">🎨</span>Change cover</button>
-    <button class="menu-item" data-a="backup"><span class="mi-ico">💾</span><span>Back up<small>Saves a copy file you can restore later</small></span></button>
+    <button class="menu-item" data-a="backup"><span class="mi-ico">💾</span><span>Back up this notebook<small>Choose where: Huawei Drive, Files, email…</small></span></button>
     <button class="menu-item danger" data-a="delete"><span class="mi-ico">🗑️</span>Delete notebook</button></div>`);
   s.querySelector('[data-a=rename]').onclick = async () => {
     const t = prompt('Notebook name', m.title);
@@ -1725,10 +1728,12 @@ $('#btnExport').onclick = () => {
   const s = openSheet(`<h2>Save or share</h2><div class="menu-list">
     <button class="menu-item" data-a="pdf"><span class="mi-ico">📕</span><span>Whole notebook as PDF<small>Good for printing or sending to a teacher</small></span></button>
     <button class="menu-item" data-a="png"><span class="mi-ico">🖼️</span><span>This page as a picture</span></button>
-    <button class="menu-item" data-a="backup"><span class="mi-ico">💾</span><span>Back up notebook<small>A copy file you can restore on any device</small></span></button></div>`);
+    <button class="menu-item" data-a="backup"><span class="mi-ico">💾</span><span>Back up this notebook<small>Choose where: Huawei Drive, Files, email…</small></span></button>
+    <button class="menu-item" data-a="backupall"><span class="mi-ico">🗂️</span><span>Back up everything<small>All notebooks in one file</small></span></button></div>`);
   s.querySelector('[data-a=pdf]').onclick = () => { closeSheet(); exportPdf(); };
   s.querySelector('[data-a=png]').onclick = () => { closeSheet(); exportPng(); };
   s.querySelector('[data-a=backup]').onclick = () => { closeSheet(); backupBook(book); };
+  s.querySelector('[data-a=backupall]').onclick = () => { closeSheet(); backupEverything(); };
 };
 
 async function renderPageCanvas(page, width) {
@@ -1784,7 +1789,39 @@ async function exportPdf() {
 
 function backupBook(b) {
   const blob = new Blob([JSON.stringify({ app: 'petal-notes', version: 1, book: b })], { type: 'application/json' });
-  shareOrDownload(blob, `${safeName(b.title)} backup.json`);
+  saveAs(blob, `${safeName(b.title)} backup.json`);
+}
+// Save a file where she chooses: the system "Save as" box if the browser has one,
+// otherwise the share menu (Huawei Drive, Files, email…), otherwise Downloads.
+async function saveAs(blob, name) {
+  if (window.showSaveFilePicker) {
+    try {
+      const h = await window.showSaveFilePicker({ suggestedName: name, types: [{ description: 'Notes backup', accept: { 'application/json': ['.json'] } }] });
+      const w = await h.createWritable(); await w.write(blob); await w.close();
+      return true;
+    } catch (e) { if (e.name === 'AbortError') return false; }
+  }
+  const file = new File([blob], name, { type: blob.type });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: name }); return true; } catch (e) { if (e.name === 'AbortError') return false; }
+  }
+  download(blob, name);
+  return true;
+}
+const dayStamp = () => new Date().toISOString().slice(0, 10);
+async function makeFullBackup() {
+  const metas = await store.listBooks();
+  const books = [];
+  for (const m of metas) books.push(await store.getBook(m.id));
+  const stickers = await store.listStickers();
+  return new Blob([JSON.stringify({ app: 'petal-notes', version: 2, created: Date.now(), books, stickers })], { type: 'application/json' });
+}
+async function backupEverything() {
+  if (book) await saveNow();
+  const blob = await makeFullBackup();
+  const ok = await saveAs(blob, `Spider-Man Notes backup ${dayStamp()}.json`);
+  if (ok) { S.lastBackup = Date.now(); S.snoozeUntil = 0; saveSettings(); toast('💾 Backup saved'); showBackupBanner(); }
+  return ok;
 }
 function restoreBackup() {
   const inp = $('#fileBackup');
@@ -1792,15 +1829,117 @@ function restoreBackup() {
   inp.onchange = async () => {
     try {
       const data = JSON.parse(await inp.files[0].text());
-      if (data.app !== 'petal-notes' || !data.book) throw new Error('not a backup');
-      const b = data.book;
-      b.id = uid();
-      await store.saveBook(b);
-      toast(`“${b.title}” restored`);
+      if (data.app !== 'petal-notes' || !(data.book || data.books)) throw new Error('not a backup');
+      if (data.book) {
+        const b = data.book; b.id = uid();
+        await store.saveBook(b);
+        toast(`“${b.title}” restored`);
+      } else {
+        const have = new Map((await store.listBooks()).map(m => [m.id, m]));
+        let added = 0, updated = 0;
+        for (const b of data.books) {
+          const cur = have.get(b.id);
+          if (!cur) { await store.saveBook({ ...b }); added++; }
+          else if ((b.updated || 0) > cur.updated) { await store.saveBook({ ...b }); updated++; }
+        }
+        for (const st of data.stickers || []) await store.saveSticker(st);
+        toast(`Restored: ${added} new, ${updated} updated notebook${added + updated === 1 ? '' : 's'}`);
+      }
       showLibrary();
     } catch { toast('That file is not a notes backup'); }
   };
   inp.click();
+}
+
+// ---------------------------------------------------------------- backup schedule
+const EVERY = { daily: 864e5, weekly: 7 * 864e5, off: Infinity };
+// OneDrive: back up by itself when due
+let odBusy = false;
+async function backupToOneDrive({ interactive = false } = {}) {
+  if (!onedrive.available() || odBusy) return false;
+  odBusy = true;
+  try {
+    await onedrive.init();
+    if (!onedrive.account()) { if (interactive) await onedrive.signIn('backup'); return false; }
+    if (book) await saveNow();
+    const blob = await makeFullBackup();
+    const r = await onedrive.upload(blob, `Spider-Man Notes backup ${dayStamp()}.json`);
+    if (r === 'signin') { if (interactive) await onedrive.signIn('backup'); else S.odNeedsSignin = true, saveSettings(); return false; }
+    S.lastBackup = Date.now(); S.lastCloud = Date.now(); S.snoozeUntil = 0; S.odNeedsSignin = false; saveSettings();
+    toast('☁️ Backed up to OneDrive');
+    showBackupBanner();
+    return true;
+  } catch (e) {
+    console.warn(e);
+    if (interactive) toast('Could not reach OneDrive. Check the internet and try again.');
+    return false;
+  } finally { odBusy = false; }
+}
+async function autoBackup() {
+  if (!onedrive.available() || S.odAuto === false || !navigator.onLine) return;
+  await onedrive.init();
+  if (onedrive.account() && await backupDue()) await backupToOneDrive();
+}
+
+async function backupDue() {
+  const every = EVERY[S.backupEvery || 'weekly'];
+  if (every === Infinity || (S.snoozeUntil || 0) > Date.now()) return false;
+  const books = await store.listBooks();
+  if (!books.length) return false;
+  const changed = books.some(m => m.updated > (S.lastBackup || 0));
+  return changed && Date.now() - (S.lastBackup || 0) > every;
+}
+async function showBackupBanner() {
+  let el = $('#backupBanner');
+  const due = await backupDue();
+  if (!due) { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'backupBanner'; el.className = 'backup-banner';
+    const od = onedrive.available() && onedrive.account();
+    el.innerHTML = `<span>🕸️ Time to back up your notes${S.lastBackup ? '' : ' (never backed up yet)'}</span>${od ? '<button class="pill-btn primary" data-b="od">☁️ Back up to OneDrive</button>' : ''}<button class="pill-btn ${od ? '' : 'primary'}" data-b="now">${od ? 'Save a file' : 'Back up now'}</button><button class="pill-btn" data-b="later">Tomorrow</button>`;
+    $('#library .lib-title').after(el);
+    const odb = el.querySelector('[data-b=od]');
+    if (odb) odb.onclick = () => backupToOneDrive({ interactive: true });
+    el.querySelector('[data-b=now]').onclick = () => backupEverything();
+    el.querySelector('[data-b=later]').onclick = () => { S.snoozeUntil = Date.now() + 864e5; saveSettings(); el.remove(); };
+  }
+}
+function backupSheet() {
+  const last = S.lastBackup ? new Date(S.lastBackup).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'never';
+  const s = openSheet(`<h2>Backups</h2>
+    <p style="margin-top:0">Last backup: <b>${last}</b></p>
+    <div class="menu-list">
+      <button class="menu-item" data-a="all"><span class="mi-ico">💾</span><span>Back up everything<small>All notebooks and photo stickers in one file. Choose where: Huawei Drive, Files, email…</small></span></button>
+      <button class="menu-item" data-a="restore"><span class="mi-ico">📥</span><span>Restore a backup<small>Brings back notebooks from a backup file</small></span></button>
+    </div>
+    ${onedrive.available() ? `<h3>☁️ OneDrive</h3><div id="odBox"></div>` : ''}
+    <h3>Back up how often</h3>
+    <div class="seg" id="bkEvery"><button data-v="daily">Every day</button><button data-v="weekly">Every week</button><button data-v="off">Never</button></div>
+    <p style="color:var(--muted);font-size:14px;line-height:1.45">${onedrive.available() ? 'With OneDrive connected, the backup goes up by itself when it is due and the app is open. Otherwise a reminder' : 'When a backup is due, a reminder'} shows on the notebooks screen.</p>`);
+  const odBox = s.querySelector('#odBox');
+  const drawOd = async () => {
+    if (!odBox) return;
+    await onedrive.init();
+    const acc = onedrive.account();
+    const lastC = S.lastCloud ? new Date(S.lastCloud).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'not yet';
+    odBox.innerHTML = acc
+      ? `<p style="margin:0 0 8px">Connected as <b>${esc(acc)}</b>. Last OneDrive backup: <b>${lastC}</b>${S.odNeedsSignin ? '<br><span style="color:#e8455a">Microsoft wants you to sign in again.</span>' : ''}</p>
+         <div class="row"><button class="pill-btn primary" data-od="now">☁️ Back up to OneDrive now</button><button class="pill-btn" data-od="out">Disconnect</button></div>
+         <label class="toggle"><span>Back up automatically when due</span><input type="checkbox" data-od="auto" ${S.odAuto !== false ? 'checked' : ''}></label>`
+      : `<div class="row"><button class="pill-btn primary" data-od="in">Connect OneDrive</button></div><p style="color:var(--muted);font-size:13px">Saves into OneDrive › Apps. The app can only see its own folder.</p>`;
+    const b = k => odBox.querySelector(`[data-od=${k}]`);
+    if (b('in')) b('in').onclick = () => onedrive.signIn('backup');
+    if (b('now')) b('now').onclick = async () => { closeSheet(); await backupToOneDrive({ interactive: true }); };
+    if (b('out')) b('out').onclick = async () => { await onedrive.signOut(); drawOd(); };
+    if (b('auto')) b('auto').onchange = e => { S.odAuto = e.target.checked; saveSettings(); };
+  };
+  drawOd();
+  const seg = () => s.querySelectorAll('#bkEvery button').forEach(b => b.classList.toggle('on', b.dataset.v === (S.backupEvery || 'weekly')));
+  s.querySelectorAll('#bkEvery button').forEach(b => (b.onclick = () => { S.backupEvery = b.dataset.v; saveSettings(); seg(); showBackupBanner(); }));
+  s.querySelector('[data-a=all]').onclick = () => { closeSheet(); backupEverything(); };
+  s.querySelector('[data-a=restore]').onclick = () => { closeSheet(); restoreBackup(); };
+  seg();
 }
 
 // ---------------------------------------------------------------- PDF import
@@ -1854,9 +1993,9 @@ $('#btnNewBook').onclick = newBookSheet;
 $('#btnImportPdf').onclick = () => pickPdf(f => importPdf(f));
 $('#btnLibMenu').onclick = () => {
   const s = openSheet(`<h2>More</h2><div class="menu-list">
-    <button class="menu-item" data-a="restore"><span class="mi-ico">📥</span><span>Restore a backup<small>Open a notebook backup file</small></span></button>
+    <button class="menu-item" data-a="backups"><span class="mi-ico">💾</span><span>Backups<small>Back up everything, restore, reminders</small></span></button>
     <button class="menu-item" data-a="welcome"><span class="mi-ico">🌸</span><span>Add the welcome notebook again<small>Shows what the tools can do</small></span></button></div>`);
-  s.querySelector('[data-a=restore]').onclick = () => { closeSheet(); restoreBackup(); };
+  s.querySelector('[data-a=backups]').onclick = () => { closeSheet(); backupSheet(); };
   s.querySelector('[data-a=welcome]').onclick = async () => { closeSheet(); await store.saveBook(welcomeBook()); showLibrary(); };
 };
 
@@ -1936,6 +2075,13 @@ async function start() {
     ? 'Tip: in the Huawei browser, open the menu (☰) and choose “Add to home screen” so Spider-Man Notes opens like an app and works offline.'
     : 'Tip: open your browser menu and choose “Add to home screen” or “Install app” so Spider-Man Notes opens like an app and works offline.';
   showLibrary();
+  // finish a OneDrive sign-in that just came back, then do the backup it was for
+  if (onedrive.available()) {
+    onedrive.init().then(() => {
+      if (onedrive.takeAfter() === 'backup' && onedrive.account()) backupToOneDrive({ interactive: true });
+      else autoBackup();
+    }).catch(e => console.warn(e));
+  }
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 start();

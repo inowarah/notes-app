@@ -1,8 +1,8 @@
 // Keeps a copy of the app on the device so it opens without internet.
-const CACHE = 'petal-notes-v6';
+const CACHE = 'petal-notes-v8';
 const FILES = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
-  'js/app.js', 'js/store.js', 'js/tidy.js', 'js/render.js', 'js/stickers.js', 'js/icons.js',
+  'js/app.js', 'js/store.js', 'js/tidy.js', 'js/render.js', 'js/stickers.js', 'js/icons.js', 'js/config.js', 'js/onedrive.js', 'vendor/msal-browser.min.js',
   'vendor/perfect-freehand.mjs', 'vendor/pdf.min.mjs', 'vendor/pdf.worker.min.mjs', 'vendor/pdf-lib.min.mjs',
   'vendor/ocr/tesseract.min.js', 'vendor/ocr/worker.min.js', 'vendor/ocr/tesseract-core-lstm.wasm.js', 'vendor/ocr/tesseract-core-simd-lstm.wasm.js',
   'vendor/ocr/lang/eng.traineddata.gz', 'vendor/ocr/lang/ara.traineddata.gz',
