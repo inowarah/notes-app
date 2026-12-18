@@ -1,0 +1,1484 @@
+import * as store from './store.js';
+import { icon, fillIcons } from './icons.js';
+import { recognizeShape, smooth, straightenHighlight, tidyWriting, bbox, pathLength } from './tidy.js';
+import {
+  PAGE_W, A4_H, PAPERS, PATTERNS, TEXT_STYLES, fontFor, drawPaper, drawItem, drawStroke, drawTape,
+  itemBounds, hitItem, transformItem, getImg, preloadImages,
+} from './render.js';
+import * as stk from './stickers.js';
+
+const $ = s => document.querySelector(s);
+const uid = store.uid;
+
+// ---------------------------------------------------------------- settings
+const PEN_COLORS = ['#2b2b3a', '#2f3e8f', '#3d7be0', '#2bb3c0', '#3fb27f', '#f6c945', '#f28c38', '#e8455a', '#ec6aa8', '#8b5cf6', '#8a5a44', '#9aa0ad'];
+const HL_COLORS = ['#ffe066', '#ffb3c7', '#ffc59e', '#b5f0c0', '#a8d8ff', '#d9c2ff', '#9ff0e6', '#ffd6f5'];
+const TAPE_COLORS = ['#ffb3c7', '#c9b6ff', '#a8d8ff', '#b5f0c0', '#ffe066', '#ffc59e', '#9ff0e6', '#e9e4dc'];
+const TAPE_PATTERNS = ['stripes', 'dots', 'grid', 'hearts', 'plain'];
+const COVERS = [
+  ['#ffb5d0', '#ff8fb1'], ['#d2c4ff', '#9f86ff'], ['#a8ecd6', '#5cc9a7'], ['#ffe49a', '#ffc14d'],
+  ['#b9e0ff', '#6fb3ff'], ['#ffd0b8', '#ff9b7a'], ['#efe4ff', '#ffc7e5'], ['#4a4370', '#2f2b4a'],
+];
+const COVER_EMOJI = ['🌸', '🧠', '🫀', '🔬', '📚', '🌈', '🦋', '⭐', '🍓', '🐱', '🌙', '🎀'];
+const coverCss = c => `linear-gradient(150deg, ${c[0]}, ${c[1]})`;
+
+const DEFAULTS = {
+  neat: false, neatStrength: 'gentle', finger: 'auto', eraseAll: false,
+  pen: { color: '#2b2b3a', size: 4, thin: 0.35 },
+  hl: { color: '#ffe066', size: 26 },
+  tape: { color: '#ffb3c7', pattern: 'stripes' },
+  text: { style: 'note', color: '#e8455a', size: null },
+  eraser: { size: 18 },
+  quick: [
+    { tool: 'pen', color: '#2b2b3a', size: 4 }, { tool: 'pen', color: '#e8455a', size: 4 }, { tool: 'pen', color: '#3d7be0', size: 4 },
+    { tool: 'hl', color: '#ffe066', size: 26 }, { tool: 'hl', color: '#ffb3c7', size: 26 }, { tool: 'hl', color: '#a8d8ff', size: 26 },
+  ],
+};
+let S;
+try { S = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('petal-settings') || '{}') }; } catch { S = { ...DEFAULTS }; }
+const saveSettings = () => localStorage.setItem('petal-settings', JSON.stringify(S));
+
+// ---------------------------------------------------------------- ui helpers
+let toastTimer;
+function toast(msg, action) {
+  const t = $('#toast');
+  t.innerHTML = '';
+  t.append(Object.assign(document.createElement('span'), { textContent: msg }));
+  if (action) {
+    const b = document.createElement('button');
+    b.textContent = action.label;
+    b.onclick = () => { t.hidden = true; action.fn(); };
+    t.append(b);
+  }
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), action ? 5000 : 2600);
+}
+
+let sheetOnClose = null;
+function openSheet(html, { wide = false, onClose } = {}) {
+  const s = $('#sheet');
+  s.className = 'sheet' + (wide ? ' wide' : '');
+  s.innerHTML = `<button class="icon-btn close" data-close>${icon('x')}</button>` + html;
+  fillIcons(s);
+  $('#sheetWrap').hidden = false;
+  sheetOnClose = onClose || null;
+  s.querySelectorAll('[data-close]').forEach(b => (b.onclick = closeSheet));
+  return s;
+}
+function closeSheet() {
+  $('#sheetWrap').hidden = true;
+  $('#sheet').innerHTML = '';
+  const f = sheetOnClose; sheetOnClose = null;
+  if (f) f();
+}
+$('#sheetWrap').addEventListener('pointerdown', e => { if (e.target.id === 'sheetWrap') closeSheet(); });
+
+function confirmSheet(title, text, okLabel, danger = true) {
+  return new Promise(res => {
+    const s = openSheet(`<h2>${title}</h2><p>${text}</p><div class="sheet-actions"><button class="pill-btn" data-c>Cancel</button><button class="pill-btn ${danger ? '' : 'primary'}" data-ok style="${danger ? 'background:#e8455a;color:#fff' : ''}">${okLabel}</button></div>`, { onClose: () => res(false) });
+    s.querySelector('[data-c]').onclick = () => closeSheet();
+    s.querySelector('[data-ok]').onclick = () => { sheetOnClose = null; closeSheet(); res(true); };
+  });
+}
+
+function download(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+async function shareOrDownload(blob, name) {
+  const file = new File([blob], name, { type: blob.type });
+  if (navigator.canShare && navigator.canShare({ files: [file] }) && matchMedia('(pointer: coarse)').matches) {
+    try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  download(blob, name);
+}
+const safeName = s => (s || 'notes').replace(/[^\w\- ]+/g, '').trim() || 'notes';
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// ---------------------------------------------------------------- library
+async function showLibrary() {
+  $('#editor').hidden = true;
+  $('#library').hidden = false;
+  const books = await store.listBooks();
+  const el = $('#books');
+  el.innerHTML = '';
+  const nb = document.createElement('button');
+  nb.className = 'book new-book';
+  nb.innerHTML = `<div class="cover"><span class="plus">＋</span></div><div class="book-meta"><span>New notebook</span></div>`;
+  nb.onclick = newBookSheet;
+  el.append(nb);
+  for (const m of books) {
+    const b = document.createElement('div');
+    b.className = 'book';
+    b.innerHTML = `<button class="cover" style="background:${coverCss(m.cover || COVERS[0])};width:100%"><div class="label">${esc(m.title)}</div><span class="emoji">${m.emoji || '🌸'}</span></button>
+      <div class="book-meta"><span>${m.pageCount} page${m.pageCount === 1 ? '' : 's'}</span><button class="book-menu" title="Options">${icon('more')}</button></div>`;
+    b.querySelector('.cover').onclick = () => openBook(m.id);
+    b.querySelector('.book-menu').onclick = () => bookMenu(m);
+    el.append(b);
+  }
+}
+
+function bookMenu(m) {
+  const s = openSheet(`<h2>${esc(m.title)}</h2><div class="menu-list">
+    <button class="menu-item" data-a="rename"><span class="mi-ico">✏️</span>Rename</button>
+    <button class="menu-item" data-a="cover"><span class="mi-ico">🎨</span>Change cover</button>
+    <button class="menu-item" data-a="backup"><span class="mi-ico">💾</span><span>Back up<small>Saves a copy file you can restore later</small></span></button>
+    <button class="menu-item danger" data-a="delete"><span class="mi-ico">🗑️</span>Delete notebook</button></div>`);
+  s.querySelector('[data-a=rename]').onclick = async () => {
+    const t = prompt('Notebook name', m.title);
+    if (t && t.trim()) { const b = await store.getBook(m.id); b.title = t.trim(); await store.saveBook(b); closeSheet(); showLibrary(); }
+  };
+  s.querySelector('[data-a=cover]').onclick = async () => { const b = await store.getBook(m.id); bookSettingsSheet(b, () => showLibrary()); };
+  s.querySelector('[data-a=backup]').onclick = async () => { const b = await store.getBook(m.id); closeSheet(); backupBook(b); };
+  s.querySelector('[data-a=delete]').onclick = async () => {
+    closeSheet();
+    if (await confirmSheet('Delete this notebook?', `“${esc(m.title)}” and all its pages will be removed from this device.`, 'Delete')) {
+      await store.deleteBook(m.id); showLibrary();
+    }
+  };
+}
+
+function bookForm(b) {
+  return `
+    <h3>Cover</h3><div class="covers">${COVERS.map((c, i) => `<button class="cover-opt ${String(b.cover) === String(c) ? 'on' : ''}" data-cover="${i}" style="background:${coverCss(c)}"></button>`).join('')}</div>
+    <h3>Sticker</h3><div class="row emoji-row">${COVER_EMOJI.map(e => `<button class="${b.emoji === e ? 'on' : ''}" data-emoji="${e}">${e}</button>`).join('')}</div>
+    <h3>Paper</h3><div class="paper-opts">${PATTERNS.map(p => `<button class="paper-opt ${b.paper === p ? 'on' : ''}" data-paper="${p}" style="${paperThumb(p, b.paperColor)}">${p}</button>`).join('')}</div>
+    <h3>Paper colour</h3><div class="swatches">${Object.entries(PAPERS).map(([k, v]) => `<button class="sw ${b.paperColor === k ? 'on' : ''}" data-pc="${k}" style="background:${v}" title="${k}"></button>`).join('')}</div>`;
+}
+function paperThumb(p, pc) {
+  const bg = PAPERS[pc] || PAPERS.white;
+  const ink = 'rgba(80,90,130,.28)';
+  const pat = {
+    blank: '', dots: `radial-gradient(${ink} 1.2px, transparent 1.4px) 0 0/9px 9px,`,
+    lines: `repeating-linear-gradient(${bg} 0 9px, ${ink} 9px 10px),`, grid: `linear-gradient(${ink} 1px, transparent 1px) 0 0/9px 9px, linear-gradient(90deg, ${ink} 1px, transparent 1px) 0 0/9px 9px,`,
+    cornell: `linear-gradient(90deg, transparent 30%, rgba(240,120,150,.5) 30% calc(30% + 1.5px), transparent 0), repeating-linear-gradient(${bg} 0 9px, ${ink} 9px 10px),`,
+  }[p];
+  return `background:${pat} ${bg}`;
+}
+function wireBookForm(s, b) {
+  const re = () => { s.querySelector('#bookForm').innerHTML = bookForm(b); wire(); };
+  const wire = () => {
+    s.querySelectorAll('[data-cover]').forEach(x => (x.onclick = () => { b.cover = COVERS[x.dataset.cover]; re(); }));
+    s.querySelectorAll('[data-emoji]').forEach(x => (x.onclick = () => { b.emoji = x.dataset.emoji; re(); }));
+    s.querySelectorAll('[data-paper]').forEach(x => (x.onclick = () => { b.paper = x.dataset.paper; re(); }));
+    s.querySelectorAll('[data-pc]').forEach(x => (x.onclick = () => { b.paperColor = x.dataset.pc; re(); }));
+  };
+  wire();
+}
+
+function newBook(title, opts = {}) {
+  return {
+    id: uid(), title, cover: COVERS[Math.floor(Math.random() * 7)], emoji: COVER_EMOJI[Math.floor(Math.random() * COVER_EMOJI.length)],
+    paper: 'dots', paperColor: 'white', created: Date.now(), pages: [{ id: uid(), items: [] }], ...opts,
+  };
+}
+
+function newBookSheet() {
+  const b = newBook('');
+  const s = openSheet(`<h2>New notebook</h2><input type="text" id="nbTitle" placeholder="Name it, like “Biology” or “My diary”" maxlength="60"><div id="bookForm">${bookForm(b)}</div>
+    <div class="sheet-actions"><button class="pill-btn primary" id="nbCreate">Create</button></div>`);
+  wireBookForm(s, b);
+  s.querySelector('#nbCreate').onclick = async () => {
+    b.title = s.querySelector('#nbTitle').value.trim() || 'My notes';
+    await store.saveBook(b);
+    closeSheet();
+    openBook(b.id);
+  };
+}
+
+function bookSettingsSheet(b, after) {
+  const s = openSheet(`<h2>Notebook style</h2><div id="bookForm">${bookForm(b)}</div><div class="sheet-actions"><button class="pill-btn primary" id="nbSave">Done</button></div>`);
+  wireBookForm(s, b);
+  s.querySelector('#nbSave').onclick = async () => { await store.saveBook(b); closeSheet(); after && after(); };
+}
+
+// ---------------------------------------------------------------- editor state
+let book = null;
+let views = [];
+let zoom = 1;
+let undoStack = [], redoStack = [];
+let tool = 'pen';
+let sel = null; // { pv, ids:Set }
+let editing = null; // text editing
+let saveTimer = null;
+
+async function openBook(id) {
+  book = await store.getBook(id);
+  if (!book) return showLibrary();
+  undoStack = []; redoStack = []; sel = null; editing = null;
+  $('#library').hidden = true;
+  $('#editor').hidden = false;
+  $('#bookTitle').value = book.title;
+  zoom = 1;
+  buildPages();
+  updateUndoButtons();
+  setTool(tool);
+  $('#scroller').scrollTop = 0;
+}
+
+function scheduleSave() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => store.saveBook(book), 700);
+}
+async function saveNow() { clearTimeout(saveTimer); if (book) await store.saveBook(book); }
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveNow(); });
+
+$('#btnBack').onclick = async () => { finishTextEdit(); flushTidy(); await saveNow(); book = null; showLibrary(); };
+$('#bookTitle').onchange = () => { book.title = $('#bookTitle').value.trim() || 'My notes'; scheduleSave(); };
+
+// ---------------------------------------------------------------- page views
+const io = new IntersectionObserver(entries => {
+  for (const en of entries) {
+    const pv = views.find(v => v.el === en.target);
+    if (!pv) continue;
+    if (en.isIntersecting) mount(pv); else unmount(pv);
+  }
+}, { root: $('#scroller'), rootMargin: '800px 0px' });
+
+function baseWidth() { return Math.min(980, $('#scroller').clientWidth - 24); }
+
+function buildPages() {
+  for (const v of views) io.unobserve(v.el);
+  $('#pages').innerHTML = '';
+  views = book.pages.map((page, i) => {
+    const el = document.createElement('div');
+    el.className = 'page';
+    el.dataset.i = i;
+    el.innerHTML = `<span class="num">${i + 1}</span>`;
+    $('#pages').append(el);
+    const pv = { page, el, i, main: null, live: null, mounted: false };
+    io.observe(el);
+    return pv;
+  });
+  layoutAll();
+}
+
+function pageH(page) { return page.h || A4_H; }
+function cssW() { return baseWidth() * zoom; }
+
+function layoutAll() {
+  const w = cssW();
+  $('#pages').style.width = Math.max(w, $('#scroller').clientWidth - 24) + 'px';
+  for (const pv of views) {
+    pv.el.style.width = w + 'px';
+    pv.el.style.height = (w * pageH(pv.page) / PAGE_W) + 'px';
+    if (pv.mounted) { sizeCanvases(pv); renderPV(pv); }
+  }
+  if (sel) placeSelBox();
+}
+
+function sizeCanvases(pv) {
+  const w = cssW(), h = w * pageH(pv.page) / PAGE_W;
+  const ratio = Math.min(window.devicePixelRatio || 1, 2600 / w, 2.5);
+  for (const c of [pv.main, pv.live]) {
+    c.width = Math.round(w * ratio); c.height = Math.round(h * ratio);
+    const g = c.getContext('2d');
+    g.setTransform(c.width / PAGE_W, 0, 0, c.width / PAGE_W, 0, 0);
+  }
+}
+
+function mount(pv) {
+  if (pv.mounted) return;
+  pv.main = document.createElement('canvas');
+  pv.live = document.createElement('canvas');
+  pv.live.className = 'live';
+  pv.el.prepend(pv.main, pv.live);
+  pv.mounted = true;
+  sizeCanvases(pv);
+  renderPV(pv);
+}
+function unmount(pv) {
+  if (!pv.mounted || (sel && sel.pv === pv) || (editing && editing.pv === pv)) return;
+  pv.main.width = pv.live.width = 0;
+  pv.main.remove(); pv.live.remove();
+  pv.main = pv.live = null;
+  pv.mounted = false;
+}
+
+function renderPV(pv, skip) {
+  if (!pv.mounted) return;
+  const g = pv.main.getContext('2d');
+  g.clearRect(0, 0, PAGE_W, pageH(pv.page));
+  const reload = () => renderPV(pv, currentSkip(pv));
+  if (pv.page.pdf) getImg(pv.page.pdf, reload);
+  drawPaper(g, pv.page, book);
+  for (const it of pv.page.items) if (!skip || !skip.has(it.id)) drawItem(g, it, reload);
+}
+function currentSkip(pv) {
+  if (editing && editing.pv === pv && editing.item) return new Set([editing.item.id]);
+  return null;
+}
+function clearLive(pv) { if (pv.mounted) pv.live.getContext('2d').clearRect(0, 0, PAGE_W, pageH(pv.page)); }
+
+function currentPV() {
+  const sc = $('#scroller');
+  const mid = sc.scrollTop + sc.clientHeight / 2;
+  let best = views[0], bd = Infinity;
+  for (const pv of views) {
+    const top = pv.el.offsetTop, bot = top + pv.el.offsetHeight;
+    const d = mid < top ? top - mid : mid > bot ? mid - bot : 0;
+    if (d < bd) { bd = d; best = pv; }
+  }
+  return best;
+}
+
+function toPage(pv, e) {
+  const r = pv.el.getBoundingClientRect();
+  return [(e.clientX - r.left) / r.width * PAGE_W, (e.clientY - r.top) / r.height * pageH(pv.page)];
+}
+
+function setZoom(z, anchor) {
+  const sc = $('#scroller');
+  z = Math.max(0.5, Math.min(3, z));
+  const ax = anchor ? anchor[0] : sc.clientWidth / 2, ay = anchor ? anchor[1] : sc.clientHeight / 2;
+  const fx = (sc.scrollLeft + ax) / sc.scrollWidth, fy = (sc.scrollTop + ay) / sc.scrollHeight;
+  zoom = z;
+  layoutAll();
+  sc.scrollLeft = fx * sc.scrollWidth - ax;
+  sc.scrollTop = fy * sc.scrollHeight - ay;
+}
+$('#btnZoomIn').onclick = () => setZoom(zoom * 1.25);
+$('#btnZoomOut').onclick = () => setZoom(zoom / 1.25);
+window.addEventListener('resize', () => { if (book) layoutAll(); });
+
+// ---------------------------------------------------------------- history
+function commit(pv, items, label) {
+  undoStack.push({ pageId: pv.page.id, before: pv.page.items, after: items, label });
+  if (undoStack.length > 120) undoStack.shift();
+  redoStack = [];
+  pv.page.items = items;
+  renderPV(pv);
+  updateUndoButtons();
+  scheduleSave();
+}
+function applyHistory(from, to, key) {
+  const e = from.pop();
+  if (!e) return;
+  to.push(e);
+  const pv = views.find(v => v.page.id === e.pageId);
+  clearSelection();
+  if (!pv) return;
+  pv.page.items = e[key];
+  renderPV(pv);
+  updateUndoButtons();
+  scheduleSave();
+}
+const undo = () => { finishTextEdit(); cancelTidy(); applyHistory(undoStack, redoStack, 'before'); };
+const redo = () => { finishTextEdit(); applyHistory(redoStack, undoStack, 'after'); };
+function updateUndoButtons() { $('#btnUndo').disabled = !undoStack.length; $('#btnRedo').disabled = !redoStack.length; }
+$('#btnUndo').onclick = undo;
+$('#btnRedo').onclick = redo;
+document.addEventListener('keydown', e => {
+  if (!book || editing || e.target.tagName === 'INPUT') return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
+  if ((e.key === 'Delete' || e.key === 'Backspace') && sel) deleteSelection();
+});
+
+// ---------------------------------------------------------------- input
+const pointers = new Map();
+let gesture = null;
+let penSeen = false;
+
+$('#pages').addEventListener('pointerdown', onDown);
+window.addEventListener('pointermove', onMove, { passive: false });
+window.addEventListener('pointerup', onUp);
+window.addEventListener('pointercancel', onUp);
+// safety net: when every finger has left the screen, forget any touch that missed its "up"
+window.addEventListener('touchend', e => {
+  if (e.touches.length) return;
+  for (const [id, pt] of pointers) if (pt.type === 'touch') pointers.delete(id);
+  if (gesture && gesture.kind === 'pinch') onUp({ pointerId: gesture.ids[0] });
+}, { passive: true });
+$('#scroller').addEventListener('pointerdown', e => {
+  // finger on the grey area around pages scrolls
+  if (!e.target.closest('.page') && e.pointerType !== 'mouse') { pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType }); startPan(e); }
+});
+
+function fingerScrolls() { return S.finger === 'scroll' || (S.finger === 'auto' && penSeen); }
+
+function onDown(e) {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  if (e.target.closest('.selbox, .selbar, .text-editor')) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+  if (e.pointerType === 'pen') penSeen = true;
+  hidePopover();
+  if (editing) { finishTextEdit(); if (tool === 'text') return; }
+
+  const touches = [...pointers.entries()].filter(([, p]) => p.type === 'touch');
+  if (e.pointerType === 'touch') {
+    if (touches.length >= 2) {
+      if (gesture && gesture.ptype === 'touch' && gesture.kind !== 'pan') cancelGesture();
+      startPinch(touches);
+      return;
+    }
+    if (fingerScrolls() || gesture) { startPan(e); return; }
+  } else if (gesture && gesture.kind !== 'pan') return;
+
+  const el = e.target.closest('.page');
+  if (!el) return;
+  const pv = views[+el.dataset.i];
+  if (!pv.mounted) mount(pv);
+  e.preventDefault();
+  holdTidy();
+  const pt = toPage(pv, e);
+  const base = { id: e.pointerId, pv, ptype: e.pointerType, start: pt, t0: performance.now() };
+
+  if (tool === 'pen' || tool === 'hl') {
+    const conf = S[tool];
+    gesture = {
+      ...base, kind: 'ink',
+      item: { id: uid(), type: 'stroke', tool, color: conf.color, size: conf.size, thin: tool === 'pen' ? conf.thin : 0, pts: [], pr: false },
+      holdAt: pt, holdTimer: null, shape: null,
+    };
+    if (tool === 'hl') pv.live.style.mixBlendMode = 'multiply';
+    addInkPoint(e);
+    if (sel) clearSelection();
+  } else if (tool === 'eraser') {
+    gesture = { ...base, kind: 'erase', removed: new Set() };
+    eraseAt(pt);
+  } else if (tool === 'lasso') {
+    clearSelection();
+    gesture = { ...base, kind: 'lasso', path: [pt] };
+  } else if (tool === 'text') {
+    gesture = { ...base, kind: 'text' };
+  } else if (tool === 'tape') {
+    gesture = { ...base, kind: 'tape', b: pt };
+    if (sel) clearSelection();
+  }
+}
+
+function startPan(e) {
+  gesture = { kind: 'pan', id: e.pointerId, ptype: e.pointerType, x: e.clientX, y: e.clientY, sl: $('#scroller').scrollLeft, st: $('#scroller').scrollTop, vy: 0, lt: performance.now() };
+}
+function startPinch(touches) {
+  const [a, b] = touches.slice(-2).map(([, p]) => p);
+  const sc = $('#scroller').getBoundingClientRect();
+  gesture = {
+    kind: 'pinch', ptype: 'touch', ids: touches.slice(-2).map(([id]) => id),
+    d0: Math.hypot(a.x - b.x, a.y - b.y), mid0: [(a.x + b.x) / 2 - sc.left, (a.y + b.y) / 2 - sc.top],
+    sl: $('#scroller').scrollLeft, st: $('#scroller').scrollTop, scale: 1,
+  };
+}
+
+function cancelGesture() {
+  if (!gesture) return;
+  if (gesture.pv) { clearLive(gesture.pv); renderPV(gesture.pv); clearTimeout(gesture.holdTimer); }
+  gesture = null;
+}
+
+function onMove(e) {
+  const p = pointers.get(e.pointerId);
+  if (p) { p.x = e.clientX; p.y = e.clientY; }
+  if (!gesture) return;
+  if (gesture.kind === 'pinch') {
+    if (!gesture.ids.includes(e.pointerId)) return;
+    const [a, b] = gesture.ids.map(id => pointers.get(id));
+    if (!a || !b) return;
+    const sc = $('#scroller');
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
+    const r = sc.getBoundingClientRect();
+    const mid = [(a.x + b.x) / 2 - r.left, (a.y + b.y) / 2 - r.top];
+    gesture.scale = Math.max(0.5 / zoom, Math.min(3 / zoom, d / gesture.d0));
+    gesture.mid = mid;
+    const pg = $('#pages');
+    pg.style.transformOrigin = `${gesture.mid0[0] + gesture.sl - pg.offsetLeft}px ${gesture.mid0[1] + gesture.st - pg.offsetTop}px`;
+    pg.style.transform = `translate(${mid[0] - gesture.mid0[0]}px, ${mid[1] - gesture.mid0[1]}px) scale(${gesture.scale})`;
+    return;
+  }
+  if (e.pointerId !== gesture.id) return;
+  e.preventDefault();
+  if (gesture.kind === 'pan') {
+    const sc = $('#scroller');
+    const now = performance.now();
+    if (gesture.ly !== undefined) gesture.vy = (e.clientY - gesture.ly) / Math.max(1, now - gesture.lt);
+    gesture.ly = e.clientY; gesture.lt = now;
+    sc.scrollLeft = gesture.sl - (e.clientX - gesture.x);
+    sc.scrollTop = gesture.st - (e.clientY - gesture.y);
+    return;
+  }
+  const pv = gesture.pv;
+  const pt = toPage(pv, e);
+  if (gesture.kind === 'ink') addInkPoint(e);
+  else if (gesture.kind === 'erase') {
+    const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+    for (const ce of (evs.length ? evs : [e])) eraseAt(toPage(pv, ce));
+  } else if (gesture.kind === 'lasso') {
+    gesture.path.push(pt);
+    const g = pv.live.getContext('2d');
+    clearLive(pv);
+    g.save();
+    g.setLineDash([10, 8]); g.lineWidth = 3; g.strokeStyle = '#7c5cf6'; g.fillStyle = 'rgba(124,92,246,.07)';
+    g.beginPath(); gesture.path.forEach((q, i) => (i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1])));
+    g.fill(); g.stroke(); g.restore();
+  } else if (gesture.kind === 'tape') {
+    gesture.b = pt;
+    clearLive(pv);
+    drawTape(pv.live.getContext('2d'), tapeItem(gesture.start, pt));
+  } else if (gesture.kind === 'sel') moveSelection(e);
+}
+
+function onUp(e) {
+  pointers.delete(e.pointerId);
+  if (!gesture) return;
+  if (gesture.kind === 'pinch') {
+    if (!gesture.ids.includes(e.pointerId)) return;
+    const g = gesture; gesture = null;
+    const pg = $('#pages');
+    pg.style.transform = ''; pg.style.transformOrigin = '';
+    if (Math.abs(g.scale - 1) > 0.03) setZoom(zoom * g.scale, g.mid0);
+    else if (g.mid) { $('#scroller').scrollLeft = g.sl - (g.mid[0] - g.mid0[0]); $('#scroller').scrollTop = g.st - (g.mid[1] - g.mid0[1]); }
+    return;
+  }
+  if (e.pointerId !== gesture.id) return;
+  const g = gesture; gesture = null;
+  if (g.kind === 'pan') {
+    // a little glide after a flick
+    let v = -g.vy * 16;
+    const sc = $('#scroller');
+    if (performance.now() - g.lt < 60 && Math.abs(v) > 4) {
+      const step = () => { sc.scrollTop += v; v *= 0.93; if (Math.abs(v) > 0.5 && !gesture) requestAnimationFrame(step); };
+      requestAnimationFrame(step);
+    }
+    return;
+  }
+  const pv = g.pv;
+  if (g.kind === 'ink') finishInk(g);
+  else if (g.kind === 'erase') {
+    clearLive(pv);
+    if (g.removed.size) commit(pv, pv.page.items.filter(it => !g.removed.has(it.id)), 'erase');
+  } else if (g.kind === 'lasso') {
+    clearLive(pv);
+    finishLasso(pv, g.path);
+  } else if (g.kind === 'text') {
+    const pt = toPage(pv, e);
+    if (Math.hypot(pt[0] - g.start[0], pt[1] - g.start[1]) < 14) {
+      const hit = [...pv.page.items].reverse().find(it => it.type === 'text' && hitItem(it, pt[0], pt[1], 6));
+      if (hit) editText(pv, hit); else createText(pv, pt);
+    }
+  } else if (g.kind === 'tape') {
+    clearLive(pv);
+    if (Math.hypot(g.b[0] - g.start[0], g.b[1] - g.start[1]) > 20) commit(pv, [...pv.page.items, tapeItem(g.start, g.b)], 'tape');
+  } else if (g.kind === 'sel') endSelectionMove(e, g);
+  releaseTidy();
+}
+
+// ---------------------------------------------------------------- ink
+function addInkPoint(e) {
+  const g = gesture;
+  const evs = (e.getCoalescedEvents && e.type === 'pointermove') ? e.getCoalescedEvents() : [];
+  for (const ce of (evs.length ? evs : [e])) {
+    const pt = toPage(g.pv, ce);
+    const realP = ce.pointerType === 'pen' && ce.pressure > 0 && ce.pressure !== 0.5;
+    if (realP) g.item.pr = true;
+    const last = g.item.pts[g.item.pts.length - 1];
+    if (last && Math.hypot(pt[0] - last[0], pt[1] - last[1]) < 0.6) continue;
+    g.item.pts.push([pt[0], pt[1], ce.pointerType === 'pen' ? (ce.pressure || 0.5) : 0.5]);
+  }
+  if (g.shape) return;
+  const last = g.item.pts[g.item.pts.length - 1];
+  if (last && Math.hypot(last[0] - g.holdAt[0], last[1] - g.holdAt[1]) > 5) {
+    g.holdAt = last;
+    clearTimeout(g.holdTimer);
+    if (g.item.tool === 'pen') g.holdTimer = setTimeout(() => onHold(g), 550);
+  }
+  drawLiveInk(g);
+}
+
+function drawLiveInk(g) {
+  const ctx = g.pv.live.getContext('2d');
+  clearLive(g.pv);
+  if (g.shape) drawStroke(ctx, { ...g.item, pts: g.shape.pts, shape: true });
+  else drawStroke(ctx, g.item);
+}
+
+// Hold the pen still at the end of a line or loop: it snaps into a clean shape
+function onHold(g) {
+  if (gesture !== g || pathLength(g.item.pts) < 40) return;
+  const sh = recognizeShape(g.item.pts, { force: true });
+  if (sh) { g.shape = sh; drawLiveInk(g); if (navigator.vibrate) navigator.vibrate(12); }
+}
+
+function finishInk(g) {
+  clearTimeout(g.holdTimer);
+  const pv = g.pv;
+  const it = g.item;
+  pv.live.style.mixBlendMode = '';
+  clearLive(pv);
+  if (!it.pts.length) return;
+  if (g.shape) { it.pts = g.shape.pts; it.shape = g.shape.kind; }
+  else if (S.neat && it.tool === 'pen') {
+    const sh = recognizeShape(it.pts, { minSize: 90 });
+    if (sh && sh.kind !== 'line') { it.pts = sh.pts; it.shape = sh.kind; }
+    else if (sh && sh.kind === 'line' && pathLength(it.pts) > 120) { it.pts = sh.pts; it.shape = 'line'; }
+    else it.pts = smooth(it.pts, 0.6);
+  } else if (S.neat && it.tool === 'hl') {
+    const st = straightenHighlight(it.pts);
+    if (st) { it.pts = st; it.shape = 'line'; }
+  }
+  commit(pv, [...pv.page.items, it], 'ink');
+  if (S.neat && it.tool === 'pen' && !it.shape) queueTidy(pv, it.id);
+}
+
+// ---------------------------------------------------------------- eraser
+function eraseAt(pt) {
+  const g = gesture, pv = g.pv;
+  const r = S.eraser.size / 2;
+  let changed = false;
+  for (const it of pv.page.items) {
+    if (g.removed.has(it.id)) continue;
+    if (!S.eraseAll && (it.type === 'image' || it.type === 'text')) continue;
+    if (hitItem(it, pt[0], pt[1], r)) { g.removed.add(it.id); changed = true; }
+  }
+  if (changed) renderPV(pv, g.removed);
+  const ctx = pv.live.getContext('2d');
+  clearLive(pv);
+  ctx.save(); ctx.strokeStyle = '#7c5cf6'; ctx.lineWidth = 2; ctx.fillStyle = 'rgba(255,255,255,.6)';
+  ctx.beginPath(); ctx.arc(pt[0], pt[1], r, 0, 7); ctx.fill(); ctx.stroke(); ctx.restore();
+}
+
+// ---------------------------------------------------------------- tape
+function tapeItem(a, b) {
+  return { id: uid(), type: 'tape', x1: a[0], y1: a[1], x2: b[0], y2: b[1], color: S.tape.color, pattern: S.tape.pattern, w: 46 };
+}
+
+// ---------------------------------------------------------------- neat writing (auto tidy)
+let tidyQ = null;
+function queueTidy(pv, id) {
+  if (tidyQ && tidyQ.pv !== pv) flushTidy();
+  if (!tidyQ) tidyQ = { pv, ids: new Set(), timer: null };
+  tidyQ.ids.add(id);
+  armTidy();
+}
+function armTidy() { if (!tidyQ) return; clearTimeout(tidyQ.timer); tidyQ.timer = setTimeout(flushTidy, 1100); }
+function holdTidy() { if (tidyQ) clearTimeout(tidyQ.timer); }
+function releaseTidy() { if (tidyQ) armTidy(); }
+function cancelTidy() { if (tidyQ) clearTimeout(tidyQ.timer); tidyQ = null; }
+function flushTidy() {
+  if (!tidyQ) return;
+  const { pv, ids } = tidyQ;
+  clearTimeout(tidyQ.timer);
+  tidyQ = null;
+  runTidy(pv, ids, false);
+}
+
+function runTidy(pv, ids, announce = true) {
+  const strokes = pv.page.items.filter(it => ids.has(it.id) && it.type === 'stroke');
+  const reference = pv.page.items.filter(it => it.type === 'stroke' && !ids.has(it.id) && it.tidied);
+  const strength = S.neatStrength === 'strong' ? 1 : 0.65;
+  const out = tidyWriting(strokes, { strength, reference });
+  // big strokes in a selection: clean shapes too
+  const shapes = new Map();
+  if (announce) for (const s of strokes) {
+    if (out.has(s.id) || s.shape || s.tool !== 'pen') continue;
+    const sh = recognizeShape(s.pts, { minSize: 60 });
+    if (sh) shapes.set(s.id, sh);
+  }
+  if (!out.size && !shapes.size) { if (announce) toast('Nothing to tidy here'); return; }
+  const from = new Map(strokes.map(s => [s.id, s.pts]));
+  const skip = new Set([...out.keys(), ...shapes.keys()]);
+  const t0 = performance.now(), dur = 280;
+  const frame = now => {
+    const k = Math.min(1, (now - t0) / dur);
+    const e = 1 - Math.pow(1 - k, 3);
+    if (pv.mounted) {
+      if (k === 0 || !frame.started) { renderPV(pv, skip); frame.started = true; }
+      const ctx = pv.live.getContext('2d');
+      clearLive(pv);
+      for (const s of strokes) {
+        const to = out.get(s.id);
+        if (to) {
+          const fr = from.get(s.id);
+          drawStroke(ctx, { ...s, pts: fr.map((p, i) => [p[0] + (to[i][0] - p[0]) * e, p[1] + (to[i][1] - p[1]) * e, p[2]]) });
+        } else if (shapes.has(s.id)) drawStroke(ctx, { ...s, pts: e < 0.5 ? s.pts : shapes.get(s.id).pts, shape: e >= 0.5 });
+      }
+    }
+    if (k < 1) requestAnimationFrame(frame);
+    else {
+      clearLive(pv);
+      const items = pv.page.items.map(it => {
+        if (out.has(it.id)) return { ...it, pts: out.get(it.id), tidied: true };
+        if (shapes.has(it.id)) { const sh = shapes.get(it.id); return { ...it, pts: sh.pts, shape: sh.kind }; }
+        return it;
+      });
+      commit(pv, items, 'tidy');
+      if (sel && sel.pv === pv) placeSelBox();
+      toast('✨ Tidied your writing', { label: 'Undo', fn: undo });
+    }
+  };
+  requestAnimationFrame(frame);
+}
+
+function setNeat(on) {
+  S.neat = on; saveSettings();
+  const m = $('#magic');
+  m.classList.toggle('on', on);
+  m.querySelector('.magic-state').textContent = on ? (S.neatStrength === 'strong' ? 'STRONG' : 'ON') : 'OFF';
+}
+$('#magic').onclick = () => {
+  setNeat(!S.neat);
+  toast(S.neat ? '✨ Neat writing is on. Write a few words, then pause.' : 'Neat writing is off');
+};
+
+// ---------------------------------------------------------------- selection
+function finishLasso(pv, path) {
+  let ids;
+  if (pathLength(path) < 14) {
+    const [x, y] = path[0];
+    const hit = [...pv.page.items].reverse().find(it => hitItem(it, x, y, 8));
+    ids = hit ? [hit.id] : [];
+  } else {
+    ids = pv.page.items.filter(it => {
+      if (it.type === 'stroke') {
+        const inside = it.pts.filter(p => pointInPoly(p, path)).length;
+        return inside > it.pts.length * 0.5;
+      }
+      const b = itemBounds(it);
+      return pointInPoly([b.x + b.w / 2, b.y + b.h / 2], path);
+    }).map(it => it.id);
+  }
+  if (ids.length) select(pv, ids);
+}
+
+function pointInPoly(p, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > p[1]) !== (yj > p[1]) && p[0] < (xj - xi) * (p[1] - yi) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+function selItems() { return sel ? sel.pv.page.items.filter(it => sel.ids.has(it.id)) : []; }
+function selBounds(items = selItems()) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const it of items) { const b = itemBounds(it); x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y); x1 = Math.max(x1, b.x + b.w); y1 = Math.max(y1, b.y + b.h); }
+  return { x: x0 - 6, y: y0 - 6, w: x1 - x0 + 12, h: y1 - y0 + 12 };
+}
+
+function select(pv, ids) {
+  clearSelection();
+  sel = { pv, ids: new Set(ids) };
+  const box = document.createElement('div');
+  box.className = 'selbox';
+  box.innerHTML = '<div class="handle"></div>';
+  const items = selItems();
+  if (items.length === 1 && items[0].type === 'image') box.insertAdjacentHTML('beforeend', '<div class="rot" title="Turn"></div>');
+  const bar = document.createElement('div');
+  bar.className = 'selbar';
+  const hasInk = items.some(it => it.type === 'stroke' && it.tool === 'pen');
+  const canColor = items.some(it => it.type !== 'image');
+  bar.innerHTML = `${hasInk ? `<button data-a="tidy">✨ Tidy</button>` : ''}
+    ${canColor ? `<button data-a="color">${icon('palette')}</button>` : ''}
+    <button data-a="dup" title="Copy">${icon('copy')}</button>
+    <button data-a="front" title="Bring to front">${icon('front')}</button>
+    <button data-a="del" title="Delete">${icon('trash')}</button>`;
+  pv.el.append(box, bar);
+  sel.box = box; sel.bar = bar;
+  box.addEventListener('pointerdown', startSelectionMove);
+  bar.querySelector('[data-a=dup]').onclick = duplicateSelection;
+  bar.querySelector('[data-a=del]').onclick = deleteSelection;
+  bar.querySelector('[data-a=front]').onclick = () => {
+    const keep = pv.page.items.filter(it => !sel.ids.has(it.id));
+    commit(pv, [...keep, ...selItems()], 'front');
+  };
+  const tb = bar.querySelector('[data-a=tidy]');
+  if (tb) tb.onclick = () => runTidy(pv, new Set(sel.ids), true);
+  const cb = bar.querySelector('[data-a=color]');
+  if (cb) cb.onclick = () => recolorPopover(cb);
+  placeSelBox();
+}
+
+function placeSelBox(b = selBounds()) {
+  if (!sel) return;
+  const H = pageH(sel.pv.page);
+  Object.assign(sel.box.style, { left: b.x / PAGE_W * 100 + '%', top: b.y / H * 100 + '%', width: b.w / PAGE_W * 100 + '%', height: b.h / H * 100 + '%' });
+  const scale = sel.pv.el.offsetWidth / PAGE_W;
+  const barH = 44;
+  const top = b.y * scale - barH - 14 - (sel.box.querySelector('.rot') ? 40 : 0);
+  sel.bar.style.top = (top < 4 ? (b.y + b.h) * scale + 22 : top) + 'px';
+  const bw = sel.bar.offsetWidth || 220;
+  sel.bar.style.left = Math.max(4, Math.min(sel.pv.el.offsetWidth - bw - 4, (b.x + b.w / 2) * scale - bw / 2)) + 'px';
+}
+
+function clearSelection() {
+  if (!sel) return;
+  sel.box.remove(); sel.bar.remove();
+  sel = null;
+  hidePopover();
+}
+
+function startSelectionMove(e) {
+  if (gesture) return;
+  e.stopPropagation(); e.preventDefault();
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+  const pv = sel.pv;
+  const mode = e.target.classList.contains('handle') ? 'scale' : e.target.classList.contains('rot') ? 'rot' : 'move';
+  const b = selBounds();
+  gesture = { kind: 'sel', id: e.pointerId, pv, mode, start: toPage(pv, e), items: selItems(), b, moved: false, ptype: e.pointerType };
+  renderPV(pv, sel.ids);
+  drawSelPreview(gesture, x => x);
+}
+
+function selTransform(g, pt) {
+  const { b } = g;
+  if (g.mode === 'move') {
+    const dx = pt[0] - g.start[0], dy = pt[1] - g.start[1];
+    return { fn: (x, y) => [x + dx, y + dy], s: 1, box: { ...b, x: b.x + dx, y: b.y + dy } };
+  }
+  if (g.mode === 'scale') {
+    const s = Math.max(0.15, ((pt[0] - b.x) + (pt[1] - b.y)) / (b.w + b.h));
+    return { fn: (x, y) => [b.x + (x - b.x) * s, b.y + (y - b.y) * s], s, box: { ...b, w: b.w * s, h: b.h * s } };
+  }
+  const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+  const a = Math.atan2(pt[1] - cy, pt[0] - cx) - Math.atan2(g.start[1] - cy, g.start[0] - cx);
+  return { rot: a, s: 1, fn: (x, y) => [x, y], box: b };
+}
+
+function drawSelPreview(g, t) {
+  const ctx = g.pv.live.getContext('2d');
+  clearLive(g.pv);
+  for (const it of g.items) {
+    let n = t.fn ? transformItem(it, t.fn, t.s) : it;
+    if (t.rot) n = { ...n, rot: (n.rot || 0) + t.rot };
+    drawItem(ctx, n);
+  }
+}
+
+function moveSelection(e) {
+  const g = gesture;
+  const pt = toPage(g.pv, e);
+  if (Math.hypot(pt[0] - g.start[0], pt[1] - g.start[1]) > 4) g.moved = true;
+  const t = selTransform(g, pt);
+  drawSelPreview(g, t);
+  placeSelBox(t.box);
+}
+
+function endSelectionMove(e, g) {
+  const pv = sel.pv;
+  clearLive(pv);
+  const pt = toPage(pv, e);
+  if (!g.moved) {
+    renderPV(pv);
+    const items = selItems();
+    if (items.length === 1 && items[0].type === 'text') { const it = items[0]; clearSelection(); editText(pv, it); }
+    return;
+  }
+  const t = selTransform(g, pt);
+  const map = new Map(g.items.map(it => {
+    let n = transformItem(it, t.fn, t.s);
+    if (t.rot) n = { ...n, rot: (n.rot || 0) + t.rot };
+    return [it.id, n];
+  }));
+  commit(pv, pv.page.items.map(it => map.get(it.id) || it), 'move');
+  placeSelBox();
+}
+
+function duplicateSelection() {
+  const pv = sel.pv;
+  const copies = selItems().map(it => ({ ...transformItem(it, (x, y) => [x + 30, y + 30], 1), id: uid() }));
+  commit(pv, [...pv.page.items, ...copies], 'dup');
+  select(pv, copies.map(c => c.id));
+}
+function deleteSelection() {
+  const pv = sel.pv, ids = sel.ids;
+  clearSelection();
+  commit(pv, pv.page.items.filter(it => !ids.has(it.id)), 'delete');
+}
+
+function recolorPopover(anchor) {
+  const pop = $('#toolOpts');
+  pop.innerHTML = `<h4>Change colour</h4>${swatchesHtml([...PEN_COLORS, ...HL_COLORS], null)}`;
+  showPopover();
+  pop.querySelectorAll('[data-color]').forEach(b => (b.onclick = () => {
+    const c = b.dataset.color;
+    const pv = sel.pv;
+    const items = pv.page.items.map(it => (sel.ids.has(it.id) && it.type !== 'image') ? { ...it, color: c } : it);
+    commit(pv, items, 'color');
+    hidePopover();
+  }));
+}
+
+// ---------------------------------------------------------------- text
+function createText(pv, pt) {
+  const st = S.text.style;
+  const size = S.text.size || TEXT_STYLES[st].size;
+  const x = Math.min(pt[0], PAGE_W - 200);
+  const item = {
+    id: uid(), type: 'text', style: st, color: S.text.color, size, text: '',
+    x, y: Math.max(10, pt[1] - size * 0.8), w: st === 'title' ? Math.min(880, PAGE_W - x - 30) : Math.min(st === 'pill' ? 480 : 620, PAGE_W - x - 30),
+  };
+  if (st === 'badge') item.num = pv.page.items.filter(it => it.type === 'text' && it.style === 'badge').length + 1;
+  editText(pv, item, true);
+}
+
+function editText(pv, item, isNew = false) {
+  finishTextEdit();
+  clearSelection();
+  const ta = document.createElement('textarea');
+  ta.className = 'text-editor';
+  ta.value = item.text;
+  const scale = pv.el.offsetWidth / PAGE_W;
+  const st = TEXT_STYLES[item.style];
+  ta.style.font = fontFor(item).replace(/[\d.]+px/, (item.size * scale) + 'px');
+  ta.style.lineHeight = st.lh;
+  ta.style.color = item.style === 'title' || item.style === 'note' || item.style === 'hand' ? item.color : '#2b2b3a';
+  const H = pageH(pv.page);
+  const padL = item.style === 'pill' ? 22 : item.style === 'badge' ? item.size * 1.6 : item.style === 'list' ? item.size * 0.9 : 0;
+  Object.assign(ta.style, {
+    left: item.x / PAGE_W * 100 + '%', top: item.y / H * 100 + '%', width: item.w / PAGE_W * 100 + '%',
+    paddingLeft: padL * scale + 'px', paddingTop: (item.style === 'pill' ? 9 : 0) * scale + 'px',
+  });
+  ta.placeholder = 'Type here…';
+  const grow = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 4 + 'px'; };
+  ta.addEventListener('input', grow);
+  ta.addEventListener('blur', () => setTimeout(() => { if (editing && editing.ta === ta) finishTextEdit(); }, 120));
+  pv.el.append(ta);
+  editing = { pv, item, ta, isNew };
+  renderPV(pv, new Set([item.id]));
+  grow();
+  ta.focus();
+}
+
+function finishTextEdit() {
+  if (!editing) return;
+  const { pv, item, ta, isNew } = editing;
+  editing = null;
+  const text = ta.value.replace(/\s+$/, '');
+  ta.remove();
+  if (isNew) {
+    if (text) commit(pv, [...pv.page.items, { ...item, text }], 'text'); else renderPV(pv);
+  } else if (text !== item.text) {
+    commit(pv, text ? pv.page.items.map(it => (it.id === item.id ? { ...it, text } : it)) : pv.page.items.filter(it => it.id !== item.id), 'text');
+  } else renderPV(pv);
+}
+
+// ---------------------------------------------------------------- palette & tool options
+function setTool(t) {
+  if (t !== tool) { finishTextEdit(); if (t !== 'lasso') clearSelection(); }
+  tool = t;
+  document.querySelectorAll('#palette [data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
+  updateToolDots();
+  renderQuickPens();
+}
+function updateToolDots() {
+  for (const [t, c] of [['pen', S.pen.color], ['hl', S.hl.color], ['tape', S.tape.color], ['text', S.text.color]]) {
+    const b = document.querySelector(`#palette [data-tool=${t}]`);
+    let d = b.querySelector('.dot');
+    if (!d) { d = document.createElement('span'); d.className = 'dot'; b.append(d); }
+    d.style.background = c;
+  }
+}
+document.querySelectorAll('#palette [data-tool]').forEach(b => (b.onclick = () => {
+  const t = b.dataset.tool;
+  if (tool === t && $('#toolOpts').hidden) { toolOptions(t); return; }
+  hidePopover();
+  setTool(t);
+}));
+document.querySelector('#palette [data-action=stickers]').onclick = stickerSheet;
+document.querySelector('#palette [data-action=photo]').onclick = () => pickImage(canvas => stickerMaker(canvas));
+
+function renderQuickPens() {
+  const el = $('#quickPens');
+  el.innerHTML = '';
+  S.quick.forEach(q => {
+    const b = document.createElement('button');
+    b.className = 'qp';
+    const on = tool === q.tool && S[q.tool].color === q.color;
+    b.classList.toggle('on', on);
+    b.title = q.tool === 'hl' ? 'Highlighter' : 'Pen';
+    b.innerHTML = q.tool === 'hl'
+      ? `<svg viewBox="0 0 40 16"><path d="M4 8h32" stroke="${q.color}" stroke-width="10" stroke-linecap="butt" opacity=".9"/></svg>`
+      : `<svg viewBox="0 0 40 16"><path d="M4 11c6-8 10 2 16-3s8-4 16-2" fill="none" stroke="${q.color}" stroke-width="3.2" stroke-linecap="round"/></svg>`;
+    b.onclick = () => { S[q.tool] = { ...S[q.tool], color: q.color, size: q.size }; saveSettings(); hidePopover(); setTool(q.tool); };
+    el.append(b);
+  });
+}
+
+function swatchesHtml(colors, current, custom = true) {
+  return `<div class="swatches">${colors.map(c => `<button class="sw ${c === current ? 'on' : ''}" data-color="${c}" style="background:${c}"></button>`).join('')}${custom ? `<label class="sw custom" title="Any colour"><input type="color" data-custom value="${current || '#000000'}"></label>` : ''}</div>`;
+}
+function showPopover() { $('#toolOpts').hidden = false; }
+function hidePopover() { $('#toolOpts').hidden = true; }
+
+function toolOptions(t) {
+  const pop = $('#toolOpts');
+  let html = '';
+  if (t === 'pen') {
+    html = `<h4>Pen colour</h4>${swatchesHtml(PEN_COLORS, S.pen.color)}
+      <h4>Thickness</h4><div class="size-preview"><svg width="200" height="30"><path d="M10 20c30-16 50 10 90-4s60-8 90 0" fill="none" stroke="${S.pen.color}" stroke-width="${S.pen.size * 0.9}" stroke-linecap="round"/></svg></div>
+      <input type="range" min="1" max="18" step="0.5" value="${S.pen.size}" data-size>
+      <h4>Pen type</h4><div class="seg">${[['Fineliner', 0.1], ['Ballpoint', 0.35], ['Brush', 0.65]].map(([n, v]) => `<button data-thin="${v}" class="${Math.abs(S.pen.thin - v) < 0.05 ? 'on' : ''}">${n}</button>`).join('')}</div>`;
+  } else if (t === 'hl') {
+    html = `<h4>Highlighter colour</h4>${swatchesHtml(HL_COLORS, S.hl.color)}
+      <h4>Width</h4><input type="range" min="10" max="60" value="${S.hl.size}" data-size>
+      <p style="color:var(--muted);font-size:14px">With ✨ Neat writing on, highlights snap into straight lines.</p>`;
+  } else if (t === 'eraser') {
+    html = `<h4>Eraser size</h4><input type="range" min="6" max="70" value="${S.eraser.size}" data-esize>
+      <label class="toggle"><span>Also erase stickers & text</span><input type="checkbox" data-eall ${S.eraseAll ? 'checked' : ''}></label>`;
+  } else if (t === 'tape') {
+    html = `<h4>Tape colour</h4>${swatchesHtml(TAPE_COLORS, S.tape.color)}
+      <h4>Pattern</h4><div class="row">${TAPE_PATTERNS.map(p => `<button class="chip ${S.tape.pattern === p ? 'on' : ''}" data-pattern="${p}">${p}</button>`).join('')}</div>
+      <p style="color:var(--muted);font-size:14px">Drag across the page to stick a strip of tape.</p>`;
+  } else if (t === 'text') {
+    html = `<h4>Text style</h4><div class="style-list">${Object.entries(TEXT_STYLES).map(([k, v]) => `<button class="style-item ${S.text.style === k ? 'on' : ''}" data-style="${k}" style="font:${v.font.replace('{s}', k === 'title' ? 22 : k === 'hand' ? 24 : 17)}">${v.label}</button>`).join('')}</div>
+      <h4>Colour</h4>${swatchesHtml(PEN_COLORS, S.text.color)}
+      <p style="color:var(--muted);font-size:14px">Tap the page to type. Tap text again to change it.</p>`;
+  } else if (t === 'lasso') {
+    html = `<h4>Select</h4><p style="font-size:15px;line-height:1.45">Draw a loop around writing or stickers to move, resize, recolour, copy or ✨ tidy them. Tap a sticker or text to pick just that one.</p>`;
+  }
+  pop.innerHTML = html;
+  showPopover();
+  const conf = S[t];
+  pop.querySelectorAll('[data-color]').forEach(b => (b.onclick = () => { conf.color = b.dataset.color; saveSettings(); updateToolDots(); renderQuickPens(); toolOptions(t); }));
+  const cu = pop.querySelector('[data-custom]');
+  if (cu) cu.onchange = () => { conf.color = cu.value; saveSettings(); updateToolDots(); toolOptions(t); };
+  const sz = pop.querySelector('[data-size]');
+  if (sz) sz.oninput = () => { conf.size = +sz.value; saveSettings(); const p = pop.querySelector('.size-preview path'); if (p) p.setAttribute('stroke-width', conf.size * 0.9); };
+  pop.querySelectorAll('[data-thin]').forEach(b => (b.onclick = () => { S.pen.thin = +b.dataset.thin; saveSettings(); toolOptions(t); }));
+  const es = pop.querySelector('[data-esize]');
+  if (es) es.oninput = () => { S.eraser.size = +es.value; saveSettings(); };
+  const ea = pop.querySelector('[data-eall]');
+  if (ea) ea.onchange = () => { S.eraseAll = ea.checked; saveSettings(); };
+  pop.querySelectorAll('[data-pattern]').forEach(b => (b.onclick = () => { S.tape.pattern = b.dataset.pattern; saveSettings(); toolOptions(t); }));
+  pop.querySelectorAll('[data-style]').forEach(b => (b.onclick = () => { S.text.style = b.dataset.style; S.text.size = null; saveSettings(); toolOptions(t); }));
+}
+
+// ---------------------------------------------------------------- inserting pictures & stickers
+async function insertImage(src, width = 200) {
+  const pv = currentPV();
+  if (!pv.mounted) mount(pv);
+  const img = await stk.loadImage(src);
+  const sc = $('#scroller');
+  const r = pv.el.getBoundingClientRect(), sr = sc.getBoundingClientRect();
+  const cy = ((sr.top + sr.height / 2) - r.top) / r.height * pageH(pv.page);
+  const w = width, h = width * img.height / img.width;
+  const x = PAGE_W / 2 - w / 2 + (Math.random() * 60 - 30);
+  const y = Math.max(20, Math.min(pageH(pv.page) - h - 20, cy - h / 2));
+  const item = { id: uid(), type: 'image', src, x, y, w, h };
+  getImg(src);
+  commit(pv, [...pv.page.items, item], 'image');
+  setTool('lasso');
+  select(pv, [item.id]);
+}
+
+async function stickerSheet() {
+  const mine = await store.listStickers();
+  let tab = 'doodles';
+  const s = openSheet(`<h2>Stickers</h2><div class="sticker-tabs">
+      <button class="chip on" data-tab="doodles">Doodles</button><button class="chip" data-tab="emoji">Emoji</button><button class="chip" data-tab="mine">My photo stickers</button></div>
+      <div class="sticker-grid" id="stGrid"></div>`, { wide: true });
+  const draw = () => {
+    s.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+    const g = s.querySelector('#stGrid');
+    g.innerHTML = '';
+    if (tab === 'doodles') stk.DOODLES.forEach(d => {
+      const b = document.createElement('button'); const src = stk.svgToDataUrl(d.svg);
+      b.innerHTML = `<img src="${src}" alt="${d.name}">`; b.title = d.name;
+      b.onclick = () => { closeSheet(); insertImage(src, 150); };
+      g.append(b);
+    });
+    if (tab === 'emoji') stk.EMOJI.forEach(e => {
+      const b = document.createElement('button'); b.innerHTML = `<span class="emoji-cell">${e}</span>`;
+      b.onclick = () => { closeSheet(); insertImage(stk.emojiToDataUrl(e), 110); };
+      g.append(b);
+    });
+    if (tab === 'mine') {
+      if (!mine.length) g.innerHTML = '<p class="empty" style="grid-column:1/-1">No photo stickers yet. Use the picture button on the tool bar to turn a photo into a sticker.</p>';
+      mine.forEach(st => {
+        const b = document.createElement('button');
+        b.innerHTML = `<img src="${st.src}"><span class="del" title="Remove">✕</span>`;
+        b.onclick = ev => {
+          if (ev.target.classList.contains('del')) { store.deleteSticker(st.id); mine.splice(mine.indexOf(st), 1); draw(); return; }
+          closeSheet(); insertImage(st.src, 220);
+        };
+        g.append(b);
+      });
+    }
+  };
+  s.querySelectorAll('[data-tab]').forEach(b => (b.onclick = () => { tab = b.dataset.tab; draw(); }));
+  draw();
+}
+
+function pickImage(cb) {
+  const inp = $('#fileImage');
+  inp.value = '';
+  inp.onchange = async () => {
+    const f = inp.files[0];
+    if (!f) return;
+    try { cb(await stk.fileToImage(f, 1000)); } catch { toast('Sorry, that picture could not be opened'); }
+  };
+  inp.click();
+}
+
+function stickerMaker(photo, startMode = 'auto') {
+  let mode = startMode, tol = 38, outline = true, path = null, result = null;
+  const s = openSheet(`<h2>Photo to sticker</h2><div class="maker">
+    <div class="maker-modes">
+      <button class="chip" data-mode="auto">✨ Auto cut-out</button>
+      <button class="chip" data-mode="draw">✂️ Draw around it</button>
+      <button class="chip" data-mode="whole">🖼️ Whole photo</button>
+    </div>
+    <div class="maker-stage"><canvas id="mkCanvas"></canvas></div>
+    <div id="mkTol"><h3 style="margin:0 0 4px">How much background to remove</h3><input type="range" min="8" max="90" value="${tol}" id="mkTolR"></div>
+    <p id="mkHint" style="margin:0;color:var(--muted)"></p>
+    <label class="toggle"><span>White sticker border</span><input type="checkbox" id="mkOutline" checked></label>
+    </div><div class="sheet-actions"><button class="pill-btn" data-close>Cancel</button><button class="pill-btn primary" id="mkAdd">Add to page</button></div>`, { wide: true });
+  const cv = s.querySelector('#mkCanvas');
+  const compute = () => {
+    let c;
+    if (mode === 'auto') c = stk.removeBackground(photo, tol);
+    else if (mode === 'draw') c = path && path.length > 5 ? stk.cutWithPath(photo, path) : photo;
+    else c = stk.roundCorners(photo, Math.min(photo.width, photo.height) * 0.06);
+    result = c;
+    show();
+  };
+  const show = () => {
+    const out = outline && (mode !== 'draw' || path) ? stk.addOutline(result, Math.max(6, Math.round(Math.max(result.width, result.height) / 70))) : result;
+    const showDraw = mode === 'draw' && !path;
+    const src = showDraw ? photo : out;
+    cv.width = src.width; cv.height = src.height;
+    const g = cv.getContext('2d');
+    g.drawImage(src, 0, 0);
+    cv._out = out;
+    s.querySelector('#mkTol').hidden = mode !== 'auto';
+    s.querySelector('#mkHint').textContent = mode === 'auto' ? 'Works best when the thing is on a plain background. Slide to remove more or less.'
+      : mode === 'draw' ? (path ? 'Not quite? Draw around it again.' : 'With your finger or pen, draw a loop around the part you want to keep.') : 'Keeps the whole picture with soft round corners.';
+    s.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
+  };
+  s.querySelectorAll('[data-mode]').forEach(b => (b.onclick = () => { mode = b.dataset.mode; path = null; compute(); }));
+  s.querySelector('#mkTolR').onchange = e => { tol = +e.target.value; compute(); };
+  s.querySelector('#mkOutline').onchange = e => { outline = e.target.checked; show(); };
+  // draw-around cutting
+  let drawing = null;
+  cv.addEventListener('pointerdown', e => {
+    if (mode !== 'draw') return;
+    e.preventDefault();
+    cv.setPointerCapture(e.pointerId);
+    path = null; result = photo; show();
+    drawing = [];
+  });
+  cv.addEventListener('pointermove', e => {
+    if (!drawing) return;
+    const r = cv.getBoundingClientRect();
+    const p = [(e.clientX - r.left) / r.width * cv.width, (e.clientY - r.top) / r.height * cv.height];
+    drawing.push(p);
+    const g = cv.getContext('2d');
+    g.drawImage(photo, 0, 0);
+    g.save(); g.setLineDash([12, 8]); g.lineWidth = Math.max(3, cv.width / 200); g.strokeStyle = '#ff4f9a';
+    g.beginPath(); drawing.forEach((q, i) => (i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1]))); g.stroke(); g.restore();
+  });
+  cv.addEventListener('pointerup', () => { if (!drawing) return; path = drawing.length > 5 ? drawing : null; drawing = null; compute(); });
+  s.querySelector('#mkAdd').onclick = async () => {
+    if (mode === 'draw' && !path) { toast('Draw a loop around the part you want first'); return; }
+    let out = stk.trim(cv._out);
+    const max = 700;
+    if (Math.max(out.width, out.height) > max) {
+      const k = max / Math.max(out.width, out.height);
+      const c = document.createElement('canvas'); c.width = Math.round(out.width * k); c.height = Math.round(out.height * k);
+      c.getContext('2d').drawImage(out, 0, 0, c.width, c.height); out = c;
+    }
+    const src = out.toDataURL('image/png');
+    if (mode !== 'whole') await store.saveSticker({ id: uid(), src, created: Date.now() });
+    closeSheet();
+    insertImage(src, mode === 'whole' ? 360 : 240);
+  };
+  compute();
+}
+
+// ---------------------------------------------------------------- pages
+function pagesSheet() {
+  const cur = currentPV();
+  const s = openSheet(`<h2>Pages</h2><div class="thumbs" id="thumbs"></div><div class="sheet-actions"><button class="pill-btn primary" id="pgAdd">${icon('plus')} Add page</button></div>`, { wide: true });
+  const thumbs = s.querySelector('#thumbs');
+  book.pages.forEach((page, i) => {
+    const d = document.createElement('div');
+    d.className = 'thumb' + (views[i] === cur ? ' current' : '');
+    const c = document.createElement('canvas');
+    c.width = 220; c.height = Math.round(220 * pageH(page) / PAGE_W);
+    const g = c.getContext('2d');
+    g.scale(220 / PAGE_W, 220 / PAGE_W);
+    drawPaper(g, page, book);
+    for (const it of page.items) drawItem(g, it);
+    d.append(c);
+    d.insertAdjacentHTML('beforeend', `<div class="t-actions"><button data-a="up" title="Move up">${icon('up')}</button><button data-a="down" title="Move down">${icon('down')}</button><button data-a="dup" title="Copy page">${icon('copy')}</button><button data-a="del" title="Delete page">${icon('trash')}</button></div>`);
+    c.onclick = () => { closeSheet(); views[i].el.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+    d.querySelector('[data-a=up]').onclick = () => movePage(i, -1);
+    d.querySelector('[data-a=down]').onclick = () => movePage(i, 1);
+    d.querySelector('[data-a=dup]').onclick = () => { book.pages.splice(i + 1, 0, { ...structuredClone(page), id: uid() }); pagesChanged(); };
+    d.querySelector('[data-a=del]').onclick = async () => {
+      if (book.pages.length === 1) { toast('A notebook needs at least one page'); return; }
+      closeSheet();
+      if (await confirmSheet('Delete this page?', `Page ${i + 1} will be removed. This can’t be undone.`, 'Delete')) { book.pages.splice(i, 1); pagesChanged(false); }
+    };
+    thumbs.append(d);
+  });
+  s.querySelector('#pgAdd').onclick = () => { closeSheet(); addPage(); };
+}
+function movePage(i, d) {
+  const j = i + d;
+  if (j < 0 || j >= book.pages.length) return;
+  [book.pages[i], book.pages[j]] = [book.pages[j], book.pages[i]];
+  pagesChanged();
+}
+function pagesChanged(reopen = true) {
+  clearSelection(); undoStack = []; redoStack = []; updateUndoButtons();
+  buildPages(); scheduleSave();
+  if (reopen) pagesSheet();
+}
+function addPage(after = currentPV()) {
+  const idx = after ? after.i + 1 : book.pages.length;
+  const page = { id: uid(), items: [] };
+  book.pages.splice(idx, 0, page);
+  clearSelection();
+  buildPages();
+  scheduleSave();
+  requestAnimationFrame(() => views[idx].el.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  toast(`Page ${idx + 1} added`);
+}
+$('#btnPages').onclick = pagesSheet;
+
+$('#btnAdd').onclick = () => {
+  const s = openSheet(`<h2>Add</h2><div class="menu-list">
+    <button class="menu-item" data-a="page"><span class="mi-ico">📄</span><span>New page<small>Added after the page you are on</small></span></button>
+    <button class="menu-item" data-a="sticker"><span class="mi-ico">✂️</span><span>Photo to sticker<small>Cut out something from a photo</small></span></button>
+    <button class="menu-item" data-a="picture"><span class="mi-ico">🖼️</span><span>Picture<small>Add a whole photo</small></span></button>
+    <button class="menu-item" data-a="stickers"><span class="mi-ico">⭐</span><span>Stickers</span></button>
+    <button class="menu-item" data-a="pdf"><span class="mi-ico">📕</span><span>PDF pages<small>Add a PDF to this notebook to write on it</small></span></button>
+    <button class="menu-item" data-a="paper"><span class="mi-ico">🎨</span><span>Paper & cover<small>Dots, lines, grid, colours</small></span></button></div>`);
+  s.querySelector('[data-a=page]').onclick = () => { closeSheet(); addPage(); };
+  s.querySelector('[data-a=sticker]').onclick = () => { closeSheet(); pickImage(c => stickerMaker(c)); };
+  s.querySelector('[data-a=picture]').onclick = () => { closeSheet(); pickImage(c => stickerMaker(c, 'whole')); };
+  s.querySelector('[data-a=stickers]').onclick = () => { closeSheet(); stickerSheet(); };
+  s.querySelector('[data-a=pdf]').onclick = () => { closeSheet(); pickPdf(file => importPdf(file, book)); };
+  s.querySelector('[data-a=paper]').onclick = () => { closeSheet(); bookSettingsSheet(book, () => { layoutAll(); views.forEach(v => renderPV(v)); }); };
+};
+
+// ---------------------------------------------------------------- settings
+$('#btnSettings').onclick = () => {
+  const s = openSheet(`<h2>Settings</h2>
+    <div class="toggle"><span>✨ Neat writing<small>Tidies your handwriting by itself when you pause: straightens lines, lines words up, evens out sizes and smooths wobbles.</small></span><input type="checkbox" id="stNeat" ${S.neat ? 'checked' : ''}></div>
+    <div class="toggle"><span>How much tidying</span><div class="seg" id="stStrength"><button data-v="gentle">Gentle</button><button data-v="strong">Strong</button></div></div>
+    <div class="toggle"><span>Drawing with fingers<small>“Auto” lets fingers draw until a stylus is used, then fingers scroll instead (so your hand on the screen doesn’t draw).</small></span><div class="seg" id="stFinger"><button data-v="auto">Auto</button><button data-v="draw">Draw</button><button data-v="scroll">Scroll</button></div></div>
+    <p style="color:var(--muted);line-height:1.5;font-size:14px">Tip: hold your pen still at the end of a line, circle or box for a moment and it turns into a neat shape.<br>Your notes are saved on this device. Use “Back up” in the share menu now and then to keep a copy.</p>`);
+  const segs = () => {
+    s.querySelectorAll('#stStrength button').forEach(b => b.classList.toggle('on', b.dataset.v === S.neatStrength));
+    s.querySelectorAll('#stFinger button').forEach(b => b.classList.toggle('on', b.dataset.v === S.finger));
+  };
+  segs();
+  s.querySelector('#stNeat').onchange = e => setNeat(e.target.checked);
+  s.querySelectorAll('#stStrength button').forEach(b => (b.onclick = () => { S.neatStrength = b.dataset.v; saveSettings(); setNeat(S.neat); segs(); }));
+  s.querySelectorAll('#stFinger button').forEach(b => (b.onclick = () => { S.finger = b.dataset.v; if (b.dataset.v !== 'auto') penSeen = false; saveSettings(); segs(); }));
+};
+
+// ---------------------------------------------------------------- export
+$('#btnExport').onclick = () => {
+  const s = openSheet(`<h2>Save or share</h2><div class="menu-list">
+    <button class="menu-item" data-a="pdf"><span class="mi-ico">📕</span><span>Whole notebook as PDF<small>Good for printing or sending to a teacher</small></span></button>
+    <button class="menu-item" data-a="png"><span class="mi-ico">🖼️</span><span>This page as a picture</span></button>
+    <button class="menu-item" data-a="backup"><span class="mi-ico">💾</span><span>Back up notebook<small>A copy file you can restore on any device</small></span></button></div>`);
+  s.querySelector('[data-a=pdf]').onclick = () => { closeSheet(); exportPdf(); };
+  s.querySelector('[data-a=png]').onclick = () => { closeSheet(); exportPng(); };
+  s.querySelector('[data-a=backup]').onclick = () => { closeSheet(); backupBook(book); };
+};
+
+async function renderPageCanvas(page, width) {
+  await preloadImages([page.pdf, ...page.items.filter(i => i.type === 'image').map(i => i.src)].filter(Boolean));
+  const c = document.createElement('canvas');
+  c.width = width; c.height = Math.round(width * pageH(page) / PAGE_W);
+  const g = c.getContext('2d');
+  g.scale(width / PAGE_W, width / PAGE_W);
+  drawPaper(g, page, book);
+  for (const it of page.items) drawItem(g, it);
+  return c;
+}
+
+async function exportPng() {
+  finishTextEdit();
+  const pv = currentPV();
+  const c = await renderPageCanvas(pv.page, 2000);
+  c.toBlob(b => shareOrDownload(b, `${safeName(book.title)} - page ${pv.i + 1}.png`), 'image/png');
+}
+
+function progressSheet(title) {
+  const s = openSheet(`<h2>${title}</h2><p id="pgText" style="color:var(--muted)">Starting…</p><div class="progress"><div id="pgBar"></div></div>`);
+  s.querySelector('.close').hidden = true;
+  return (done, total, text) => {
+    s.querySelector('#pgBar').style.width = (100 * done / total) + '%';
+    s.querySelector('#pgText').textContent = text || `${done} of ${total}`;
+  };
+}
+
+async function exportPdf() {
+  finishTextEdit();
+  await saveNow();
+  const prog = progressSheet('Making your PDF');
+  try {
+    const { PDFDocument } = await import('../vendor/pdf-lib.min.mjs');
+    const doc = await PDFDocument.create();
+    doc.setTitle(book.title);
+    for (let i = 0; i < book.pages.length; i++) {
+      prog(i, book.pages.length, `Page ${i + 1} of ${book.pages.length}`);
+      const c = await renderPageCanvas(book.pages[i], 1600);
+      const bytes = await new Promise(r => c.toBlob(b => b.arrayBuffer().then(r), 'image/jpeg', 0.9));
+      const jpg = await doc.embedJpg(bytes);
+      const W = 595.28, H = W * pageH(book.pages[i]) / PAGE_W;
+      doc.addPage([W, H]).drawImage(jpg, { x: 0, y: 0, width: W, height: H });
+    }
+    const out = await doc.save();
+    closeSheet();
+    shareOrDownload(new Blob([out], { type: 'application/pdf' }), `${safeName(book.title)}.pdf`);
+  } catch (e) {
+    console.error(e); closeSheet(); toast('Sorry, the PDF could not be made');
+  }
+}
+
+function backupBook(b) {
+  const blob = new Blob([JSON.stringify({ app: 'petal-notes', version: 1, book: b })], { type: 'application/json' });
+  shareOrDownload(blob, `${safeName(b.title)} backup.json`);
+}
+function restoreBackup() {
+  const inp = $('#fileBackup');
+  inp.value = '';
+  inp.onchange = async () => {
+    try {
+      const data = JSON.parse(await inp.files[0].text());
+      if (data.app !== 'petal-notes' || !data.book) throw new Error('not a backup');
+      const b = data.book;
+      b.id = uid();
+      await store.saveBook(b);
+      toast(`“${b.title}” restored`);
+      showLibrary();
+    } catch { toast('That file is not a Petal Notes backup'); }
+  };
+  inp.click();
+}
+
+// ---------------------------------------------------------------- PDF import
+function pickPdf(cb) {
+  const inp = $('#filePdf');
+  inp.value = '';
+  inp.onchange = () => inp.files[0] && cb(inp.files[0]);
+  inp.click();
+}
+
+async function importPdf(file, intoBook = null) {
+  const prog = progressSheet('Opening your PDF');
+  try {
+    const pdfjs = await import('../vendor/pdf.min.mjs');
+    pdfjs.GlobalWorkerOptions.workerSrc = new URL('../vendor/pdf.worker.min.mjs', import.meta.url).href;
+    const doc = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+    const n = doc.numPages;
+    const pages = [];
+    for (let i = 1; i <= n; i++) {
+      prog(i - 1, n, `Page ${i} of ${n}`);
+      const p = await doc.getPage(i);
+      const vp1 = p.getViewport({ scale: 1 });
+      const vp = p.getViewport({ scale: 1500 / vp1.width });
+      const c = document.createElement('canvas');
+      c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+      const g = c.getContext('2d');
+      g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+      await p.render({ canvasContext: g, viewport: vp }).promise;
+      pages.push({ id: uid(), items: [], pdf: c.toDataURL('image/jpeg', 0.85), h: PAGE_W * vp1.height / vp1.width });
+    }
+    closeSheet();
+    if (intoBook) {
+      const at = currentPV().i + 1;
+      intoBook.pages.splice(at, 0, ...pages);
+      undoStack = []; redoStack = []; updateUndoButtons();
+      buildPages(); await saveNow();
+      requestAnimationFrame(() => views[at].el.scrollIntoView({ block: 'start' }));
+      toast(`${n} PDF page${n > 1 ? 's' : ''} added`);
+    } else {
+      const b = newBook(file.name.replace(/\.pdf$/i, ''), { pages, emoji: '📕' });
+      await store.saveBook(b);
+      openBook(b.id);
+    }
+  } catch (e) {
+    console.error(e); closeSheet(); toast('Sorry, that PDF could not be opened');
+  }
+}
+
+// ---------------------------------------------------------------- library buttons
+$('#btnNewBook').onclick = newBookSheet;
+$('#btnImportPdf').onclick = () => pickPdf(f => importPdf(f));
+$('#btnLibMenu').onclick = () => {
+  const s = openSheet(`<h2>More</h2><div class="menu-list">
+    <button class="menu-item" data-a="restore"><span class="mi-ico">📥</span><span>Restore a backup<small>Open a notebook backup file</small></span></button>
+    <button class="menu-item" data-a="welcome"><span class="mi-ico">🌸</span><span>Add the welcome notebook again<small>Shows what the tools can do</small></span></button></div>`);
+  s.querySelector('[data-a=restore]').onclick = () => { closeSheet(); restoreBackup(); };
+  s.querySelector('[data-a=welcome]').onclick = async () => { closeSheet(); await store.saveBook(welcomeBook()); showLibrary(); };
+};
+
+let installEvt = null;
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault(); installEvt = e;
+  const h = $('#installHint');
+  h.innerHTML = '';
+  const b = document.createElement('button');
+  b.className = 'pill-btn primary'; b.textContent = '📲 Put Petal Notes on the home screen';
+  b.onclick = async () => { installEvt.prompt(); await installEvt.userChoice; installEvt = null; h.innerHTML = ''; };
+  h.append(b);
+});
+
+// ---------------------------------------------------------------- welcome notebook
+function welcomeBook() {
+  const T = (style, text, x, y, color, w = 600, extra = {}) => ({ id: uid(), type: 'text', style, text, x, y, color, w, size: TEXT_STYLES[style].size, ...extra });
+  const I = (doodle, x, y, w) => {
+    const d = stk.DOODLES.find(d => d.name === doodle);
+    const [, , vw, vh] = (d.svg.match(/viewBox="([^"]+)"/)[1]).split(' ').map(Number);
+    return { id: uid(), type: 'image', src: stk.svgToDataUrl(d.svg), x, y, w, h: w * vh / vw };
+  };
+  const HL = (x1, x2, y, color) => ({ id: uid(), type: 'stroke', tool: 'hl', color, size: 30, pts: [[x1, y, .5], [(x1 + x2) / 2, y, .5], [x2, y, .5]], shape: 'line' });
+  const items = [
+    { id: uid(), type: 'tape', x1: 700, y1: 40, x2: 930, y2: 90, color: '#c9b6ff', pattern: 'stripes', w: 46 },
+    T('title', 'Welcome Notes', 70, 70, '#e8455a', 800),
+    I('Sparkles', 520, 50, 90),
+    T('pill', 'Your tools', 70, 190, '#8b5cf6', 300),
+    T('badge', 'Pen & highlighters: tap a tool twice for colours and sizes', 70, 260, '#8b5cf6', 820, { num: 1 }),
+    T('badge', 'The ✨ Neat writing button tidies your handwriting', 70, 335, '#8b5cf6', 820, { num: 2 }),
+    T('badge', 'Stickers, washi tape and photo cut-outs', 70, 410, '#8b5cf6', 820, { num: 3 }),
+    T('badge', 'Open a PDF to highlight and write on it', 70, 485, '#8b5cf6', 820, { num: 4 }),
+    HL(108, 290, 357, '#ffe066'),
+    T('pill', 'Little tricks', 70, 590, '#f28c38', 320),
+    T('list', 'Hold the pen still after drawing a circle, box or line: it turns neat\nUse the lasso to move, resize, recolour or tidy anything\nTwo fingers scroll and zoom\nEverything saves by itself', 70, 660, '#f28c38', 700),
+    HL(96, 300, 683, '#ffb3c7'),
+    I('Light bulb', 760, 600, 140),
+    I('Heart', 820, 800, 90),
+    T('hand', 'Have fun making pretty notes!', 120, 980, '#3d7be0', 700),
+    I('Flower', 80, 1080, 110),
+    I('Rainbow', 760, 1040, 150),
+    I('Star', 640, 1150, 80),
+    { id: uid(), type: 'tape', x1: 60, y1: 1330, x2: 300, y2: 1300, color: '#ffb3c7', pattern: 'dots', w: 46 },
+  ];
+  return {
+    id: uid(), title: 'Welcome', cover: COVERS[1], emoji: '🌸', paper: 'dots', paperColor: 'white', created: Date.now(),
+    pages: [{ id: uid(), items }, { id: uid(), items: [], pattern: 'lines' }],
+  };
+}
+
+// ---------------------------------------------------------------- start
+async function start() {
+  fillIcons();
+  setNeat(S.neat);
+  renderQuickPens();
+  updateToolDots();
+  store.askPersistentStorage();
+  await Promise.all(['600 20px Fredoka', '500 20px Fredoka', '400 20px "Patrick Hand"', '600 20px Caveat'].map(f => document.fonts.load(f).catch(() => {})));
+  if (!localStorage.getItem('petal-started')) {
+    localStorage.setItem('petal-started', '1');
+    const list = await store.listBooks();
+    if (!list.length) await store.saveBook(welcomeBook());
+  }
+  const isHuawei = /huawei|honor|hmscore|harmony/i.test(navigator.userAgent);
+  $('#installHint').textContent = isHuawei
+    ? 'Tip: in the Huawei browser, open the menu (☰) and choose “Add to home screen” so Petal Notes opens like an app and works offline.'
+    : 'Tip: open your browser menu and choose “Add to home screen” or “Install app” so Petal Notes opens like an app and works offline.';
+  showLibrary();
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+start();
