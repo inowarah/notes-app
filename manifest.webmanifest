@@ -1,13 +1,13 @@
 {
-  "name": "Petal Notes",
-  "short_name": "Petal Notes",
+  "name": "Spider-Man Notes",
+  "short_name": "Spider-Man",
   "description": "Pretty handwritten notes with stickers, highlighters, PDF markup and neat-writing magic.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#f6f1ff",
-  "theme_color": "#f6efff",
+  "background_color": "#0f1d4a",
+  "theme_color": "#c8102e",
   "icons": [
     { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
     { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },

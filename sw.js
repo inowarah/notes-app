@@ -1,5 +1,5 @@
 // Keeps a copy of the app on the device so it opens without internet.
-const CACHE = 'petal-notes-v2';
+const CACHE = 'petal-notes-v3';
 const FILES = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
   'js/app.js', 'js/store.js', 'js/tidy.js', 'js/render.js', 'js/stickers.js', 'js/icons.js',

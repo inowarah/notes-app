@@ -1,4 +1,4 @@
-# Petal Notes
+# Spider-Man Notes
 
 A pretty notes app that runs in the browser and installs to the home screen (works on Huawei phones and tablets without Google services, and offline once installed).
 

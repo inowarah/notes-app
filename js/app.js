@@ -16,11 +16,13 @@ const HL_COLORS = ['#ffe066', '#ffb3c7', '#ffc59e', '#b5f0c0', '#a8d8ff', '#d9c2
 const TAPE_COLORS = ['#ffb3c7', '#c9b6ff', '#a8d8ff', '#b5f0c0', '#ffe066', '#ffc59e', '#9ff0e6', '#e9e4dc'];
 const TAPE_PATTERNS = ['stripes', 'dots', 'grid', 'hearts', 'plain'];
 const COVERS = [
+  ['web-split', 'web-split'], ['web-red', 'web-red'], ['web-blue', 'web-blue'], ['web-black', 'web-black'],
   ['#ffb5d0', '#ff8fb1'], ['#d2c4ff', '#9f86ff'], ['#a8ecd6', '#5cc9a7'], ['#ffe49a', '#ffc14d'],
   ['#b9e0ff', '#6fb3ff'], ['#ffd0b8', '#ff9b7a'], ['#efe4ff', '#ffc7e5'], ['#4a4370', '#2f2b4a'],
 ];
-const COVER_EMOJI = ['🌸', '🧠', '🫀', '🔬', '📚', '🌈', '🦋', '⭐', '🍓', '🐱', '🌙', '🎀'];
-const coverCss = c => `linear-gradient(150deg, ${c[0]}, ${c[1]})`;
+const COVER_EMOJI = ['🕷️', '🕸️', '🦸', '🏙️', '🌸', '🧠', '🫀', '🔬', '📚', '🌈', '🦋', '⭐', '🍓', '🐱', '🌙', '🎀'];
+const coverCss = c => (String(c[0]).startsWith('web-') ? '' : `linear-gradient(150deg, ${c[0]}, ${c[1]})`);
+const coverClass = c => (String(c[0]).startsWith('web-') ? c[0] : '');
 
 const DEFAULTS = {
   neat: false, neatMode: 'text', font: 'kalam', lang: 'en', neatStrength: 'gentle', finger: 'auto', eraseAll: false,
@@ -114,7 +116,7 @@ async function showLibrary() {
   for (const m of books) {
     const b = document.createElement('div');
     b.className = 'book';
-    b.innerHTML = `<button class="cover" style="background:${coverCss(m.cover || COVERS[0])};width:100%"><div class="label">${esc(m.title)}</div><span class="emoji">${m.emoji || '🌸'}</span></button>
+    b.innerHTML = `<button class="cover ${coverClass(m.cover || COVERS[0])}" style="background:${coverCss(m.cover || COVERS[0])};width:100%"><div class="label">${esc(m.title)}</div><span class="emoji">${m.emoji || '🌸'}</span></button>
       <div class="book-meta"><span>${m.pageCount} page${m.pageCount === 1 ? '' : 's'}</span><button class="book-menu" title="Options">${icon('more')}</button></div>`;
     b.querySelector('.cover').onclick = () => openBook(m.id);
     b.querySelector('.book-menu').onclick = () => bookMenu(m);
@@ -144,7 +146,7 @@ function bookMenu(m) {
 
 function bookForm(b) {
   return `
-    <h3>Cover</h3><div class="covers">${COVERS.map((c, i) => `<button class="cover-opt ${String(b.cover) === String(c) ? 'on' : ''}" data-cover="${i}" style="background:${coverCss(c)}"></button>`).join('')}</div>
+    <h3>Cover</h3><div class="covers">${COVERS.map((c, i) => `<button class="cover-opt ${coverClass(c)} ${String(b.cover) === String(c) ? 'on' : ''}" data-cover="${i}" style="background:${coverCss(c)}"></button>`).join('')}</div>
     <h3>Sticker</h3><div class="row emoji-row">${COVER_EMOJI.map(e => `<button class="${b.emoji === e ? 'on' : ''}" data-emoji="${e}">${e}</button>`).join('')}</div>
     <h3>Paper</h3><div class="paper-opts">${PATTERNS.map(p => `<button class="paper-opt ${b.paper === p ? 'on' : ''}" data-paper="${p}" style="${paperThumb(p, b.paperColor)}">${p}</button>`).join('')}</div>
     <h3>Paper colour</h3><div class="swatches">${Object.entries(PAPERS).map(([k, v]) => `<button class="sw ${b.paperColor === k ? 'on' : ''}" data-pc="${k}" style="background:${v}" title="${k}"></button>`).join('')}</div>`;
@@ -172,7 +174,7 @@ function wireBookForm(s, b) {
 
 function newBook(title, opts = {}) {
   return {
-    id: uid(), title, cover: COVERS[Math.floor(Math.random() * 7)], emoji: COVER_EMOJI[Math.floor(Math.random() * COVER_EMOJI.length)],
+    id: uid(), title, cover: COVERS[Math.floor(Math.random() * 4)], emoji: COVER_EMOJI[Math.floor(Math.random() * 4)],
     paper: 'dots', paperColor: 'white', created: Date.now(), pages: [{ id: uid(), items: [] }], ...opts,
   };
 }
@@ -1485,7 +1487,7 @@ function restoreBackup() {
       await store.saveBook(b);
       toast(`“${b.title}” restored`);
       showLibrary();
-    } catch { toast('That file is not a Petal Notes backup'); }
+    } catch { toast('That file is not a notes backup'); }
   };
   inp.click();
 }
@@ -1553,7 +1555,7 @@ window.addEventListener('beforeinstallprompt', e => {
   const h = $('#installHint');
   h.innerHTML = '';
   const b = document.createElement('button');
-  b.className = 'pill-btn primary'; b.textContent = '📲 Put Petal Notes on the home screen';
+  b.className = 'pill-btn primary'; b.textContent = '📲 Put Spider-Man Notes on the home screen';
   b.onclick = async () => { installEvt.prompt(); await installEvt.userChoice; installEvt = null; h.innerHTML = ''; };
   h.append(b);
 });
@@ -1589,7 +1591,7 @@ function welcomeBook() {
     { id: uid(), type: 'tape', x1: 60, y1: 1330, x2: 300, y2: 1300, color: '#ffb3c7', pattern: 'dots', w: 46 },
   ];
   return {
-    id: uid(), title: 'Welcome', cover: COVERS[1], emoji: '🌸', paper: 'dots', paperColor: 'white', created: Date.now(),
+    id: uid(), title: 'Welcome', cover: COVERS[0], emoji: '🕷️', paper: 'dots', paperColor: 'white', created: Date.now(),
     pages: [{ id: uid(), items }, { id: uid(), items: [], pattern: 'lines' }],
   };
 }
@@ -1609,8 +1611,8 @@ async function start() {
   }
   const isHuawei = /huawei|honor|hmscore|harmony/i.test(navigator.userAgent);
   $('#installHint').textContent = isHuawei
-    ? 'Tip: in the Huawei browser, open the menu (☰) and choose “Add to home screen” so Petal Notes opens like an app and works offline.'
-    : 'Tip: open your browser menu and choose “Add to home screen” or “Install app” so Petal Notes opens like an app and works offline.';
+    ? 'Tip: in the Huawei browser, open the menu (☰) and choose “Add to home screen” so Spider-Man Notes opens like an app and works offline.'
+    : 'Tip: open your browser menu and choose “Add to home screen” or “Install app” so Spider-Man Notes opens like an app and works offline.';
   showLibrary();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
