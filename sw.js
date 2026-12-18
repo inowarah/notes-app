@@ -1,5 +1,5 @@
 // Keeps a copy of the app on the device so it opens without internet.
-const CACHE = 'petal-notes-v3';
+const CACHE = 'petal-notes-v4';
 const FILES = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
   'js/app.js', 'js/store.js', 'js/tidy.js', 'js/render.js', 'js/stickers.js', 'js/icons.js',
@@ -19,7 +19,7 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
   e.respondWith(
-    fetch(e.request).then(res => {
+    fetch(e.request, { cache: 'no-cache' }).then(res => {
       const copy = res.clone();
       if (res.ok) caches.open(CACHE).then(c => c.put(e.request, copy));
       return res;
