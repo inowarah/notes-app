@@ -108,13 +108,16 @@ export function recognizeShape(pts, { minSize = 70, force = false } = {}) {
   }
   edgeDist /= pts.length;
   if (edgeDist / Math.hypot(b.w, b.h) < 0.035) {
-    const c = [[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h]];
+    let { x, y, w, h } = b;
+    if (Math.abs(w - h) / Math.max(w, h) < 0.12) { const m = (w + h) / 2; x = b.cx - m / 2; y = b.cy - m / 2; w = h = m; } // square
+    const c = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
     return { kind: 'rect', pts: densify(c, 6, true) };
   }
 
   // Triangle: three corners where the direction turns sharply
   const corners = findCorners(pts);
   if (corners.length === 3) return { kind: 'triangle', pts: densify(corners, 6, true) };
+  if (corners.length >= 4 && corners.length <= 6) return { kind: 'polygon', pts: densify(corners, 6, true) };
   return null;
 }
 

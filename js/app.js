@@ -2,10 +2,11 @@ import * as store from './store.js';
 import { icon, fillIcons } from './icons.js';
 import { recognizeShape, smooth, straightenHighlight, tidyWriting, writingLines, bbox, pathLength } from './tidy.js';
 import {
-  PAGE_W, A4_H, PAPERS, PATTERNS, TEXT_STYLES, FONTS, fontFor, isRtl, drawPaper, drawItem, drawStroke, drawTape,
+  PAGE_W, A4_H, PAPERS, PATTERNS, TEXT_STYLES, FONTS, SHAPE_KINDS, shapePath, drawShape, isLineShape, fontFor, isRtl, drawPaper, drawItem, drawStroke, drawTape,
   itemBounds, hitItem, transformItem, getImg, preloadImages,
 } from './render.js';
 import * as stk from './stickers.js';
+import { CHART_COLORS } from './render.js';
 
 const $ = s => document.querySelector(s);
 const uid = store.uid;
@@ -25,10 +26,11 @@ const coverCss = c => (String(c[0]).startsWith('web-') ? '' : `linear-gradient(1
 const coverClass = c => (String(c[0]).startsWith('web-') ? c[0] : '');
 
 const DEFAULTS = {
-  neat: false, neatMode: 'text', font: 'kalam', lang: 'en', neatStrength: 'gentle', finger: 'auto', eraseAll: false,
+  neat: false, autoShapes: true, neatMode: 'text', font: 'kalam', lang: 'en', neatStrength: 'gentle', finger: 'auto', eraseAll: false,
   pen: { color: '#2b2b3a', size: 4, thin: 0.35 },
   hl: { color: '#ffe066', size: 26 },
   tape: { color: '#ffb3c7', pattern: 'stripes' },
+  shape: { kind: 'rect', color: '#2b2b3a', size: 4, fill: 'none' },
   text: { style: 'note', color: '#e8455a', size: null },
   eraser: { size: 18 },
   quick: [
@@ -447,6 +449,9 @@ function onDown(e) {
     gesture = { ...base, kind: 'lasso', path: [pt] };
   } else if (tool === 'text') {
     gesture = { ...base, kind: 'text' };
+  } else if (tool === 'shape') {
+    gesture = { ...base, kind: 'shape', b: pt };
+    if (sel) clearSelection();
   } else if (tool === 'tape') {
     gesture = { ...base, kind: 'tape', b: pt };
     if (sel) clearSelection();
@@ -516,6 +521,10 @@ function onMove(e) {
     g.setLineDash([10, 8]); g.lineWidth = 3; g.strokeStyle = '#7c5cf6'; g.fillStyle = 'rgba(124,92,246,.07)';
     g.beginPath(); gesture.path.forEach((q, i) => (i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1])));
     g.fill(); g.stroke(); g.restore();
+  } else if (gesture.kind === 'shape') {
+    gesture.b = pt;
+    clearLive(pv);
+    drawShape(pv.live.getContext('2d'), shapeItem(gesture.start, pt));
   } else if (gesture.kind === 'tape') {
     gesture.b = pt;
     clearLive(pv);
@@ -561,6 +570,15 @@ function onUp(e) {
       const hit = [...pv.page.items].reverse().find(it => it.type === 'text' && hitItem(it, pt[0], pt[1], 6));
       if (hit) editText(pv, hit); else createText(pv, pt);
     }
+  } else if (g.kind === 'shape') {
+    clearLive(pv);
+    let a = g.start, b2 = g.b;
+    if (Math.hypot(b2[0] - a[0], b2[1] - a[1]) < 14) { // a tap: drop a ready-made shape
+      const line = ['line', 'arrow', 'darrow'].includes(S.shape.kind);
+      a = line ? [a[0] - 80, a[1]] : [a[0] - 70, a[1] - 60]; b2 = line ? [a[0] + 160, a[1]] : [a[0] + 140, a[1] + 120];
+    }
+    const it = shapeItem(a, b2);
+    commit(pv, [...pv.page.items, it], 'shape');
   } else if (g.kind === 'tape') {
     clearLive(pv);
     if (Math.hypot(g.b[0] - g.start[0], g.b[1] - g.start[1]) > 20) commit(pv, [...pv.page.items, tapeItem(g.start, g.b)], 'tape');
@@ -612,12 +630,13 @@ function finishInk(g) {
   clearLive(pv);
   if (!it.pts.length) return;
   if (g.shape) { it.pts = g.shape.pts; it.shape = g.shape.kind; }
-  else if (S.neat && it.tool === 'pen') {
-    const big = S.neatMode === 'text' ? 200 : 90; // letters like "o" must not become circles
+  else if ((S.neat || S.autoShapes) && it.tool === 'pen') {
+    // circles, boxes, triangles and long lines snap into perfect shapes
+    const big = S.neat && S.neatMode === 'text' ? 200 : 110; // small letters like "o" stay letters
     const sh = recognizeShape(it.pts, { minSize: big });
     if (sh && sh.kind !== 'line') { it.pts = sh.pts; it.shape = sh.kind; }
-    else if (sh && sh.kind === 'line' && pathLength(it.pts) > big + 30) { it.pts = sh.pts; it.shape = 'line'; }
-    else it.pts = smooth(it.pts, 0.6);
+    else if (sh && sh.kind === 'line' && pathLength(it.pts) > big + 50) { it.pts = sh.pts; it.shape = 'line'; }
+    else if (S.neat) it.pts = smooth(it.pts, 0.6);
   } else if (S.neat && it.tool === 'hl') {
     const st = straightenHighlight(it.pts);
     if (st) { it.pts = st; it.shape = 'line'; }
@@ -645,6 +664,30 @@ function eraseAt(pt) {
   clearLive(pv);
   ctx.save(); ctx.strokeStyle = '#7c5cf6'; ctx.lineWidth = 2; ctx.fillStyle = 'rgba(255,255,255,.6)';
   ctx.beginPath(); ctx.arc(pt[0], pt[1], r, 0, 7); ctx.fill(); ctx.stroke(); ctx.restore();
+}
+
+// ---------------------------------------------------------------- shapes
+const FILLS = { none: null, light: 'light', solid: 'solid' };
+function fillFor(color, mode) {
+  if (mode === 'light') return color + '33';
+  if (mode === 'solid') return color;
+  return null;
+}
+function shapeItem(a, b) {
+  let [x2, y2] = b;
+  const c = S.shape;
+  if (['line', 'arrow', 'darrow'].includes(c.kind)) {
+    // snap to straight across / up-down when close
+    if (Math.abs(y2 - a[1]) < Math.abs(x2 - a[0]) * 0.12) y2 = a[1];
+    else if (Math.abs(x2 - a[0]) < Math.abs(y2 - a[1]) * 0.12) x2 = a[0];
+  }
+  return { id: uid(), type: 'shape', kind: c.kind, x1: a[0], y1: a[1], x2, y2, color: c.color, size: c.size, fill: fillFor(c.color, c.fill) };
+}
+function shapeIconSvg(kind, color = '#2b2b3a') {
+  const c = document.createElement('canvas'); c.width = 64; c.height = 64;
+  const g = c.getContext('2d');
+  drawShape(g, { kind, x1: 10, y1: ['line', 'arrow', 'darrow'].includes(kind) ? 32 : 12, x2: 54, y2: ['line', 'arrow', 'darrow'].includes(kind) ? 32 : 52, color, size: 4, fill: null });
+  return c.toDataURL();
 }
 
 // ---------------------------------------------------------------- tape
@@ -872,10 +915,13 @@ function select(pv, ids) {
   const bar = document.createElement('div');
   bar.className = 'selbar';
   const hasInk = items.some(it => it.type === 'stroke' && it.tool === 'pen');
-  const canColor = items.some(it => it.type !== 'image');
+  const canColor = items.some(it => it.type !== 'image' && it.type !== 'chart');
+  const chart = items.length === 1 && items[0].type === 'chart' ? items[0] : null;
   const hasText = items.some(it => it.type === 'text');
   bar.innerHTML = `${hasInk ? `<button data-a="totext">🔤 Text</button><button data-a="tidy">✨ Tidy</button>` : ''}
     ${hasText ? `<button data-a="font" style="font-weight:600">Aa</button>` : ''}
+    ${chart ? `<button data-a="chart">✏️ Edit chart</button>` : ''}
+    ${items.length === 1 && items[0].type === 'table' ? `<button data-a="table">✏️ Edit table</button>` : ''}
     ${canColor ? `<button data-a="color">${icon('palette')}</button>` : ''}
     <button data-a="dup" title="Copy">${icon('copy')}</button>
     <button data-a="front" title="Bring to front">${icon('front')}</button>
@@ -891,6 +937,10 @@ function select(pv, ids) {
   };
   const tt = bar.querySelector('[data-a=totext]');
   if (tt) tt.onclick = () => convertToText(pv, new Set(sel.ids), true);
+  const cbtn = bar.querySelector('[data-a=chart]');
+  if (cbtn) cbtn.onclick = () => chartEditor(pv, chart);
+  const tbtn = bar.querySelector('[data-a=table]');
+  if (tbtn) tbtn.onclick = () => tableEditor(pv, items[0]);
   const fb = bar.querySelector('[data-a=font]');
   if (fb) fb.onclick = () => fontPopover();
   const tb = bar.querySelector('[data-a=tidy]');
@@ -1025,7 +1075,11 @@ function recolorPopover(anchor) {
   pop.querySelectorAll('[data-color]').forEach(b => (b.onclick = () => {
     const c = b.dataset.color;
     const pv = sel.pv;
-    const items = pv.page.items.map(it => (sel.ids.has(it.id) && it.type !== 'image') ? { ...it, color: c } : it);
+    const items = pv.page.items.map(it => {
+      if (!sel.ids.has(it.id) || it.type === 'image' || it.type === 'chart') return it;
+      if (it.type === 'shape' && it.fill) return { ...it, color: c, fill: it.fill.length === 9 ? c + '33' : c };
+      return { ...it, color: c };
+    });
     commit(pv, items, 'color');
     hidePopover();
   }));
@@ -1096,7 +1150,7 @@ function setTool(t) {
   renderQuickPens();
 }
 function updateToolDots() {
-  for (const [t, c] of [['pen', S.pen.color], ['hl', S.hl.color], ['tape', S.tape.color], ['text', S.text.color]]) {
+  for (const [t, c] of [['pen', S.pen.color], ['hl', S.hl.color], ['tape', S.tape.color], ['text', S.text.color], ['shape', S.shape.color]]) {
     const b = document.querySelector(`#palette [data-tool=${t}]`);
     let d = b.querySelector('.dot');
     if (!d) { d = document.createElement('span'); d.className = 'dot'; b.append(d); }
@@ -1110,6 +1164,7 @@ document.querySelectorAll('#palette [data-tool]').forEach(b => (b.onclick = () =
   setTool(t);
 }));
 document.querySelector('#palette [data-action=stickers]').onclick = stickerSheet;
+document.querySelector('#palette [data-action=diagram]').onclick = () => diagramSheet('diagrams');
 document.querySelector('#palette [data-action=photo]').onclick = () => pickImage(canvas => stickerMaker(canvas));
 
 function renderQuickPens() {
@@ -1160,6 +1215,12 @@ function toolOptions(t) {
       <h4>Colour</h4>${swatchesHtml(PEN_COLORS, S.text.color)}
       ${S.text.style === 'note' ? `<h4>Font</h4>${fontGrid(S.text.font || 'neat')}` : ''}
       <p style="color:var(--muted);font-size:14px">Tap the page to type. Tap text again to change it.</p>`;
+  } else if (t === 'shape') {
+    html = `<h4>Shape</h4><div class="shape-grid">${SHAPE_KINDS.map(k => `<button class="shape-opt ${S.shape.kind === k ? 'on' : ''}" data-kind="${k}"><img src="${shapeIconSvg(k)}" alt="${k}"></button>`).join('')}</div>
+      <h4>Colour</h4>${swatchesHtml(PEN_COLORS, S.shape.color)}
+      <h4>Inside</h4><div class="seg">${[['none', 'Empty'], ['light', 'Light'], ['solid', 'Full']].map(([v, n]) => `<button data-fill="${v}" class="${S.shape.fill === v ? 'on' : ''}">${n}</button>`).join('')}</div>
+      <h4>Line thickness</h4><input type="range" min="1" max="14" step="0.5" value="${S.shape.size}" data-size>
+      <p style="color:var(--muted);font-size:14px">Drag on the page to draw it, or tap to drop one.</p>`;
   } else if (t === 'lasso') {
     html = `<h4>Select</h4><p style="font-size:15px;line-height:1.45">Draw a loop around writing or stickers to move, resize, recolour, copy or ✨ tidy them. Tap a sticker or text to pick just that one.</p>`;
   }
@@ -1177,6 +1238,8 @@ function toolOptions(t) {
   if (es) es.oninput = () => { S.eraser.size = +es.value; saveSettings(); };
   const ea = pop.querySelector('[data-eall]');
   if (ea) ea.onchange = () => { S.eraseAll = ea.checked; saveSettings(); };
+  pop.querySelectorAll('[data-kind]').forEach(b => (b.onclick = () => { S.shape.kind = b.dataset.kind; saveSettings(); toolOptions(t); }));
+  pop.querySelectorAll('[data-fill]').forEach(b => (b.onclick = () => { S.shape.fill = b.dataset.fill; saveSettings(); toolOptions(t); }));
   pop.querySelectorAll('[data-pattern]').forEach(b => (b.onclick = () => { S.tape.pattern = b.dataset.pattern; saveSettings(); toolOptions(t); }));
   pop.querySelectorAll('[data-font]').forEach(b => (b.onclick = () => { S.text.font = b.dataset.font; saveSettings(); toolOptions(t); }));
   pop.querySelectorAll('[data-style]').forEach(b => (b.onclick = () => { S.text.style = b.dataset.style; S.text.size = null; saveSettings(); toolOptions(t); }));
@@ -1204,13 +1267,13 @@ async function stickerSheet() {
   const mine = await store.listStickers();
   let tab = 'doodles';
   const s = openSheet(`<h2>Stickers</h2><div class="sticker-tabs">
-      <button class="chip on" data-tab="doodles">Doodles</button><button class="chip" data-tab="emoji">Emoji</button><button class="chip" data-tab="mine">My photo stickers</button></div>
+      <button class="chip on" data-tab="doodles">Cute</button><button class="chip" data-tab="hero">🕷️ Hero</button><button class="chip" data-tab="school">School</button><button class="chip" data-tab="emoji">Emoji</button><button class="chip" data-tab="mine">My photo stickers</button></div>
       <div class="sticker-grid" id="stGrid"></div>`, { wide: true });
   const draw = () => {
     s.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
     const g = s.querySelector('#stGrid');
     g.innerHTML = '';
-    if (tab === 'doodles') stk.DOODLES.forEach(d => {
+    if (tab === 'doodles' || tab === 'hero' || tab === 'school') ({ doodles: stk.DOODLES, hero: stk.HERO, school: stk.SCHOOL })[tab].forEach(d => {
       const b = document.createElement('button'); const src = stk.svgToDataUrl(d.svg);
       b.innerHTML = `<img src="${src}" alt="${d.name}">`; b.title = d.name;
       b.onclick = () => { closeSheet(); insertImage(src, 150); };
@@ -1324,6 +1387,200 @@ function stickerMaker(photo, startMode = 'auto') {
   compute();
 }
 
+// ---------------------------------------------------------------- diagrams, charts, tables
+function viewCenter(pv) {
+  const sc = $('#scroller');
+  const r = pv.el.getBoundingClientRect(), sr = sc.getBoundingClientRect();
+  return [PAGE_W / 2, Math.max(150, Math.min(pageH(pv.page) - 150, ((sr.top + sr.height / 2) - r.top) / r.height * pageH(pv.page)))];
+}
+function placeItems(pv, items) {
+  // items are built around (0,0): move them to the middle of what is on screen
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const it of items) { const b = itemBounds(it); x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y); x1 = Math.max(x1, b.x + b.w); y1 = Math.max(y1, b.y + b.h); }
+  const [cx, cy] = viewCenter(pv);
+  const dx = cx - (x0 + x1) / 2, dy = Math.max(20 - y0, Math.min(pageH(pv.page) - 20 - y1, cy - (y0 + y1) / 2));
+  return items.map(it => transformItem(it, (x, y) => [x + dx, y + dy], 1));
+}
+function insertItems(items, editFirst) {
+  const pv = currentPV();
+  if (!pv.mounted) mount(pv);
+  const placed = placeItems(pv, items);
+  commit(pv, [...pv.page.items, ...placed], 'insert');
+  setTool('lasso');
+  select(pv, placed.map(i => i.id));
+  return { pv, placed };
+}
+
+const SH = (kind, x1, y1, x2, y2, color, fill = 'light', size = 3.5) => ({ id: uid(), type: 'shape', kind, x1, y1, x2, y2, color, size, fill: fill === 'light' ? color + '33' : fill === 'solid' ? color : null });
+const TX = (text, x, y, w, size = 28, color = '#2b2b3a', extra = {}) => ({ id: uid(), type: 'text', style: 'note', font: S.font === 'cairo' || S.font === 'tajawal' ? S.font : 'neat', text, x, y, w, size, color, align: 'center', ...extra });
+const C = CHART_COLORS;
+const DIAGRAMS = {
+  mindmap: { label: '🧠 Mind map', build: () => {
+    const out = [];
+    const boxes = [[0, 0], [440, 0], [0, 330], [440, 330]];
+    boxes.forEach(([x, y], i) => out.push(SH('line', 300, 200, x + 80, y + 35, '#2b2b3a', null, 3)));
+    out.push(SH('ellipse', 190, 140, 410, 260, C[4], 'light', 4), TX('Main idea', 200, 178, 200, 34, '#2b2b3a', { font: 'kalam' }));
+    boxes.forEach(([x, y], i) => out.push(SH('rrect', x, y, x + 160, y + 70, C[i], 'solid', 3), TX(`Idea ${i + 1}`, x + 5, y + 16, 150, 28)));
+    return out;
+  } },
+  cycle: { label: '🔄 Cycle', build: () => {
+    const out = [], R = 180, r = 70;
+    const pts = [0, 1, 2, 3].map(i => [300 + Math.cos(-Math.PI / 2 + i * Math.PI / 2) * R, 260 + Math.sin(-Math.PI / 2 + i * Math.PI / 2) * R]);
+    pts.forEach((p, i) => {
+      const q = pts[(i + 1) % 4];
+      const a = Math.atan2(q[1] - p[1], q[0] - p[0]);
+      out.push(SH('arrow', p[0] + Math.cos(a) * (r + 12), p[1] + Math.sin(a) * (r + 12), q[0] - Math.cos(a) * (r + 16), q[1] - Math.sin(a) * (r + 16), '#2b2b3a', null, 3.5));
+    });
+    pts.forEach((p, i) => out.push(SH('ellipse', p[0] - r, p[1] - r, p[0] + r, p[1] + r, C[i], 'light', 4), TX(`Step ${i + 1}`, p[0] - r + 6, p[1] - 18, 2 * r - 12, 26)));
+    return out;
+  } },
+  flow: { label: '➡️ Flow chart', build: () => {
+    const out = [];
+    const st = [['rrect', 'Start', C[3]], ['rect', 'Do this', C[1]], ['diamond', 'Yes or no?', C[2]], ['rrect', 'Finish', C[0]]];
+    st.forEach(([k, t, c], i) => {
+      const y = i * 150, h = k === 'diamond' ? 110 : 80, x = k === 'diamond' ? 40 : 60;
+      out.push(SH(k, x, y, 360 - x + 40, y + h, c, 'light', 3.5), TX(t, x + 10, y + h / 2 - 20, 360 - 2 * x + 20, 28));
+      if (i < st.length - 1) out.push(SH('arrow', 200, y + h + 6, 200, (i + 1) * 150 - 8, '#2b2b3a', null, 3.5));
+    });
+    out.push(SH('arrow', 360, 360, 470, 360, '#2b2b3a', null, 3.5), TX('No', 380, 318, 60, 24));
+    return out;
+  } },
+  venn: { label: '⚪ Venn', build: () => [
+    SH('ellipse', 0, 0, 340, 300, C[0], 'light', 4), SH('ellipse', 220, 0, 560, 300, C[1], 'light', 4),
+    TX('Group A', 30, 130, 170, 30, '#2b2b3a', { font: 'kalam' }), TX('Both', 215, 130, 130, 28), TX('Group B', 360, 130, 170, 30, '#2b2b3a', { font: 'kalam' }),
+  ] },
+  timeline: { label: '📅 Timeline', build: () => {
+    const out = [SH('arrow', 0, 100, 720, 100, '#2b2b3a', null, 4)];
+    for (let i = 0; i < 5; i++) {
+      const x = 60 + i * 150;
+      out.push(SH('ellipse', x - 14, 86, x + 14, 114, C[i], 'solid', 3), TX('Date', x - 60, 30, 120, 24, C[i]), TX('What happened', x - 70, 130, 140, 22));
+    }
+    return out;
+  } },
+  compare: { label: '⚖️ Compare', build: () => [
+    SH('rrect', 0, 0, 280, 60, C[0], 'solid', 3), TX('Thing 1', 10, 12, 260, 30), SH('rrect', 0, 70, 280, 360, C[0], 'light', 3),
+    SH('rrect', 320, 0, 600, 60, C[1], 'solid', 3), TX('Thing 2', 330, 12, 260, 30), SH('rrect', 320, 70, 600, 360, C[1], 'light', 3),
+  ] },
+};
+
+function diagramSheet(tab = 'diagrams') {
+  const s = openSheet(`<h2>Diagrams, charts & tables</h2><div class="sticker-tabs">
+    <button class="chip" data-tab="diagrams">🧩 Diagrams</button><button class="chip" data-tab="charts">📊 Charts</button><button class="chip" data-tab="tables">▦ Tables</button><button class="chip" data-tab="shapes">⬟ Shapes</button></div><div id="dgBody"></div>`, { wide: true });
+  const body = s.querySelector('#dgBody');
+  const draw = () => {
+    s.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+    if (tab === 'diagrams') {
+      body.innerHTML = `<div class="tpl-grid">${Object.entries(DIAGRAMS).map(([k, d]) => `<button class="tpl" data-d="${k}"><canvas width="240" height="170"></canvas><span>${d.label}</span></button>`).join('')}</div><p style="color:var(--muted)">Tap a word in the diagram with the Text tool to change it.</p>`;
+      body.querySelectorAll('[data-d]').forEach(b => {
+        const items = DIAGRAMS[b.dataset.d].build();
+        previewItems(b.querySelector('canvas'), items);
+        b.onclick = () => { closeSheet(); insertItems(DIAGRAMS[b.dataset.d].build()); };
+      });
+    } else if (tab === 'charts') {
+      const kinds = [['bar', 'Bar chart'], ['line', 'Line chart'], ['pie', 'Pie chart'], ['donut', 'Donut chart']];
+      body.innerHTML = `<div class="tpl-grid">${kinds.map(([k, n]) => `<button class="tpl" data-c="${k}"><canvas width="240" height="170"></canvas><span>${n}</span></button>`).join('')}</div>`;
+      body.querySelectorAll('[data-c]').forEach(b => {
+        previewItems(b.querySelector('canvas'), [sampleChart(b.dataset.c)]);
+        b.onclick = () => { closeSheet(); chartEditor(currentPV(), null, b.dataset.c); };
+      });
+    } else if (tab === 'tables') {
+      body.innerHTML = `<div class="tpl-grid">${[['hand', 'Hand-drawn'], ['regular', 'Regular']].map(([k, n]) => `<button class="tpl" data-t="${k}"><canvas width="240" height="170"></canvas><span>${n} table</span></button>`).join('')}</div>`;
+      body.querySelectorAll('[data-t]').forEach(b => {
+        previewItems(b.querySelector('canvas'), [newTable(b.dataset.t, 3, 3)]);
+        b.onclick = () => { closeSheet(); const { pv, placed } = insertItems([newTable(b.dataset.t, 4, 3)]); tableEditor(pv, placed[0]); };
+      });
+    } else {
+      body.innerHTML = `<div class="shape-grid big">${SHAPE_KINDS.map(k => `<button class="shape-opt" data-k="${k}"><img src="${shapeIconSvg(k)}"></button>`).join('')}</div><p style="color:var(--muted)">Picks the Shapes tool. Drag on the page to draw the shape.</p>`;
+      body.querySelectorAll('[data-k]').forEach(b => (b.onclick = () => { S.shape.kind = b.dataset.k; saveSettings(); closeSheet(); setTool('shape'); toast('Drag on the page to draw it'); }));
+    }
+  };
+  s.querySelectorAll('[data-tab]').forEach(b => (b.onclick = () => { tab = b.dataset.tab; draw(); }));
+  draw();
+}
+
+function previewItems(canvas, items) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const it of items) { drawItem(document.createElement('canvas').getContext('2d'), it); const b = itemBounds(it); x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y); x1 = Math.max(x1, b.x + b.w); y1 = Math.max(y1, b.y + b.h); }
+  const g = canvas.getContext('2d');
+  const k = Math.min((canvas.width - 16) / (x1 - x0), (canvas.height - 16) / (y1 - y0));
+  g.save();
+  g.translate(canvas.width / 2, canvas.height / 2); g.scale(k, k); g.translate(-(x0 + x1) / 2, -(y0 + y1) / 2);
+  items.forEach(it => drawItem(g, it));
+  g.restore();
+}
+
+function sampleChart(kind) {
+  return { id: uid(), type: 'chart', kind, title: 'My chart', labels: ['Mon', 'Tue', 'Wed', 'Thu'], values: [3, 5, 2, 6], x: 0, y: 0, w: 520, h: 360 };
+}
+function newTable(style, rows, cols) {
+  const cells = Array.from({ length: rows }, (_, i) => Array.from({ length: cols }, (_, j) => (i === 0 ? `Title ${j + 1}` : '')));
+  return { id: uid(), type: 'table', style, header: true, color: style === 'hand' ? '#ff6b8b' : '#6c8cff', cells, x: 0, y: 0, w: Math.min(900, cols * 190), h: rows * 64, seed: Math.floor(Math.random() * 1e9) };
+}
+
+function chartEditor(pv, chart, kind = 'bar') {
+  const c = chart ? structuredClone(chart) : sampleChart(kind);
+  const s = openSheet(`<h2>${chart ? 'Edit chart' : 'New chart'}</h2>
+    <div class="row" id="ceKinds">${[['bar', '📊 Bar'], ['line', '📈 Line'], ['pie', '🥧 Pie'], ['donut', '🍩 Donut']].map(([k, n]) => `<button class="chip" data-k="${k}">${n}</button>`).join('')}</div>
+    <h3>Title</h3><input type="text" id="ceTitle" value="${esc(c.title || '')}">
+    <h3>Data</h3><div id="ceRows" class="ce-rows"></div><button class="pill-btn" id="ceAdd" style="margin-top:8px">＋ Add a row</button>
+    <canvas id="cePrev" width="520" height="360" class="ce-prev"></canvas>
+    <div class="sheet-actions"><button class="pill-btn" data-close>Cancel</button><button class="pill-btn primary" id="ceSave">${chart ? 'Save' : 'Add to page'}</button></div>`, { wide: true });
+  const prev = () => { const cv = s.querySelector('#cePrev'); cv.getContext('2d').clearRect(0, 0, 520, 360); drawItem(cv.getContext('2d'), { ...c, x: 0, y: 0, w: 520, h: 360 }); };
+  const rows = () => {
+    const el = s.querySelector('#ceRows');
+    el.innerHTML = c.labels.map((l, i) => `<div class="ce-row"><span class="ce-dot" style="background:${CHART_COLORS[i % CHART_COLORS.length]}"></span><input type="text" data-l="${i}" value="${esc(l)}" placeholder="Name"><input type="text" inputmode="decimal" data-v="${i}" value="${c.values[i]}" placeholder="Number"><button class="icon-btn" data-x="${i}">${icon('x')}</button></div>`).join('');
+    el.querySelectorAll('[data-l]').forEach(inp => (inp.oninput = () => { c.labels[+inp.dataset.l] = inp.value; prev(); }));
+    el.querySelectorAll('[data-v]').forEach(inp => (inp.oninput = () => { c.values[+inp.dataset.v] = parseFloat(inp.value.replace(',', '.')) || 0; prev(); }));
+    el.querySelectorAll('[data-x]').forEach(b => (b.onclick = () => { if (c.labels.length > 1) { c.labels.splice(+b.dataset.x, 1); c.values.splice(+b.dataset.x, 1); rows(); prev(); } }));
+  };
+  const kinds = () => s.querySelectorAll('#ceKinds [data-k]').forEach(b => b.classList.toggle('on', b.dataset.k === c.kind));
+  s.querySelectorAll('#ceKinds [data-k]').forEach(b => (b.onclick = () => { c.kind = b.dataset.k; kinds(); prev(); }));
+  s.querySelector('#ceTitle').oninput = e => { c.title = e.target.value; prev(); };
+  s.querySelector('#ceAdd').onclick = () => { c.labels.push(''); c.values.push(0); rows(); prev(); };
+  s.querySelector('#ceSave').onclick = () => {
+    closeSheet();
+    if (chart) { commit(pv, pv.page.items.map(it => (it.id === chart.id ? c : it)), 'chart'); select(pv, [c.id]); }
+    else insertItems([c]);
+  };
+  kinds(); rows(); prev();
+}
+
+function tableEditor(pv, table) {
+  const t = structuredClone(table);
+  const s = openSheet(`<h2>Table</h2>
+    <div class="row"><div class="seg" id="teStyle"><button data-v="hand">✍️ Hand-drawn</button><button data-v="regular">📏 Regular</button></div>
+    <label class="row" style="gap:6px"><input type="checkbox" id="teHead"> Header row</label></div>
+    <h3>Colour</h3><div id="teColors"></div>
+    <h3>Cells</h3><div id="teGrid" class="te-grid"></div>
+    <div class="row" style="margin-top:10px"><button class="pill-btn" data-op="r+">＋ Row</button><button class="pill-btn" data-op="r-">－ Row</button><button class="pill-btn" data-op="c+">＋ Column</button><button class="pill-btn" data-op="c-">－ Column</button></div>
+    <div class="sheet-actions"><button class="pill-btn" data-close>Cancel</button><button class="pill-btn primary" id="teSave">Save</button></div>`, { wide: true });
+  const grid = () => {
+    const el = s.querySelector('#teGrid');
+    el.style.gridTemplateColumns = `repeat(${t.cells[0].length}, minmax(80px, 1fr))`;
+    el.innerHTML = t.cells.map((row, i) => row.map((v, j) => `<input type="text" dir="auto" data-i="${i}" data-j="${j}" value="${esc(v)}" class="${t.header && i === 0 ? 'head' : ''}">`).join('')).join('');
+    el.querySelectorAll('input').forEach(inp => (inp.oninput = () => { t.cells[+inp.dataset.i][+inp.dataset.j] = inp.value; }));
+  };
+  const opts = () => {
+    s.querySelectorAll('#teStyle button').forEach(b => b.classList.toggle('on', b.dataset.v === t.style));
+    s.querySelector('#teHead').checked = !!t.header;
+    s.querySelector('#teColors').innerHTML = swatchesHtml(CHART_COLORS.concat(PEN_COLORS.slice(0, 4)), t.color, false);
+    s.querySelectorAll('#teColors [data-color]').forEach(b => (b.onclick = () => { t.color = b.dataset.color; opts(); }));
+  };
+  s.querySelectorAll('#teStyle button').forEach(b => (b.onclick = () => { t.style = b.dataset.v; opts(); }));
+  s.querySelector('#teHead').onchange = e => { t.header = e.target.checked; grid(); };
+  s.querySelectorAll('[data-op]').forEach(b => (b.onclick = () => {
+    const rows = t.cells.length, cols = t.cells[0].length, rh = t.h / rows, cw = t.w / cols;
+    const op = b.dataset.op;
+    if (op === 'r+' && rows < 20) { t.cells.push(Array(cols).fill('')); t.h += rh; }
+    if (op === 'r-' && rows > 1) { t.cells.pop(); t.h -= rh; }
+    if (op === 'c+' && cols < 8) { t.cells.forEach(r => r.push('')); t.w = Math.min(PAGE_W - t.x - 10, t.w + cw); }
+    if (op === 'c-' && cols > 1) { t.cells.forEach(r => r.pop()); t.w -= cw; }
+    grid();
+  }));
+  s.querySelector('#teSave').onclick = () => { closeSheet(); commit(pv, pv.page.items.map(it => (it.id === table.id ? t : it)), 'table'); select(pv, [t.id]); };
+  opts(); grid();
+}
+
 // ---------------------------------------------------------------- pages
 function pagesSheet() {
   const cur = currentPV();
@@ -1382,12 +1639,16 @@ $('#btnAdd').onclick = () => {
     <button class="menu-item" data-a="sticker"><span class="mi-ico">✂️</span><span>Photo to sticker<small>Cut out something from a photo</small></span></button>
     <button class="menu-item" data-a="picture"><span class="mi-ico">🖼️</span><span>Picture<small>Add a whole photo</small></span></button>
     <button class="menu-item" data-a="stickers"><span class="mi-ico">⭐</span><span>Stickers</span></button>
+    <button class="menu-item" data-a="diagram"><span class="mi-ico">🧩</span><span>Diagram<small>Mind map, cycle, flow chart, Venn, timeline, table</small></span></button>
+    <button class="menu-item" data-a="chart"><span class="mi-ico">📊</span><span>Chart<small>Bar, pie, donut or line chart</small></span></button>
     <button class="menu-item" data-a="pdf"><span class="mi-ico">📕</span><span>PDF pages<small>Add a PDF to this notebook to write on it</small></span></button>
     <button class="menu-item" data-a="paper"><span class="mi-ico">🎨</span><span>Paper & cover<small>Dots, lines, grid, colours</small></span></button></div>`);
   s.querySelector('[data-a=page]').onclick = () => { closeSheet(); addPage(); };
   s.querySelector('[data-a=sticker]').onclick = () => { closeSheet(); pickImage(c => stickerMaker(c)); };
   s.querySelector('[data-a=picture]').onclick = () => { closeSheet(); pickImage(c => stickerMaker(c, 'whole')); };
   s.querySelector('[data-a=stickers]').onclick = () => { closeSheet(); stickerSheet(); };
+  s.querySelector('[data-a=diagram]').onclick = () => { closeSheet(); diagramSheet('diagrams'); };
+  s.querySelector('[data-a=chart]').onclick = () => { closeSheet(); chartEditor(currentPV(), null); };
   s.querySelector('[data-a=pdf]').onclick = () => { closeSheet(); pickPdf(file => importPdf(file, book)); };
   s.querySelector('[data-a=paper]').onclick = () => { closeSheet(); bookSettingsSheet(book, () => { layoutAll(); views.forEach(v => renderPV(v)); }); };
 };
@@ -1396,6 +1657,7 @@ $('#btnAdd').onclick = () => {
 $('#btnSettings').onclick = () => {
   const s = openSheet(`<h2>Settings</h2>
     <div class="toggle"><span>✨ Neat writing<small>When you pause, turns your handwriting into typed text, or tidies it. Choose which with the ✨ button.</small></span><input type="checkbox" id="stNeat" ${S.neat ? 'checked' : ''}></div>
+    <div class="toggle"><span>Fix my shapes<small>Circles, squares, triangles and long lines you draw turn into perfect shapes.</small></span><input type="checkbox" id="stShapes" ${S.autoShapes ? 'checked' : ''}></div>
     <div class="toggle"><span>How much tidying</span><div class="seg" id="stStrength"><button data-v="gentle">Gentle</button><button data-v="strong">Strong</button></div></div>
     <div class="toggle"><span>Drawing with fingers<small>“Auto” lets fingers draw until a stylus is used, then fingers scroll instead (so your hand on the screen doesn’t draw).</small></span><div class="seg" id="stFinger"><button data-v="auto">Auto</button><button data-v="draw">Draw</button><button data-v="scroll">Scroll</button></div></div>
     <p style="color:var(--muted);line-height:1.5;font-size:14px">Tip: hold your pen still at the end of a line, circle or box for a moment and it turns into a neat shape.<br>Your notes are saved on this device. Use “Back up” in the share menu now and then to keep a copy.</p>`);
@@ -1405,6 +1667,7 @@ $('#btnSettings').onclick = () => {
   };
   segs();
   s.querySelector('#stNeat').onchange = e => setNeat(e.target.checked);
+  s.querySelector('#stShapes').onchange = e => { S.autoShapes = e.target.checked; saveSettings(); };
   s.querySelectorAll('#stStrength button').forEach(b => (b.onclick = () => { S.neatStrength = b.dataset.v; saveSettings(); setNeat(S.neat); segs(); }));
   s.querySelectorAll('#stFinger button').forEach(b => (b.onclick = () => { S.finger = b.dataset.v; if (b.dataset.v !== 'auto') penSeen = false; saveSettings(); segs(); }));
 };
@@ -1596,8 +1859,19 @@ function welcomeBook() {
   };
 }
 
+// ---------------------------------------------------------------- dark / light
+function applyTheme() {
+  const dark = S.theme === 'dark';
+  document.body.classList.toggle('dark', dark);
+  document.querySelector('meta[name=theme-color]').content = dark ? '#15142a' : '#c8102e';
+  document.querySelectorAll('[data-theme-btn]').forEach(b => { b.innerHTML = icon(dark ? 'sun' : 'moon'); b.title = dark ? 'Light mode' : 'Dark mode'; });
+}
+document.querySelectorAll('[data-theme-btn]').forEach(b => (b.onclick = () => { S.theme = S.theme === 'dark' ? 'light' : 'dark'; saveSettings(); applyTheme(); toast(S.theme === 'dark' ? '🌙 Dark mode' : '☀️ Light mode'); }));
+
 // ---------------------------------------------------------------- start
 async function start() {
+  if (!S.theme) S.theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  applyTheme();
   fillIcons();
   setNeat(S.neat);
   renderQuickPens();

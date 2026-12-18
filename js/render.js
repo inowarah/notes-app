@@ -210,6 +210,7 @@ export function drawText(g, t) {
   textBoxes.set(t, { x, y, w: t.w, h, textW });
   const rtl = isRtl(t.text) && (t.style === 'note' || t.style === 'hand');
   if (rtl) { g.direction = 'rtl'; g.textAlign = 'right'; x = x + maxW; }
+  else if (t.align === 'center' && (t.style === 'note' || t.style === 'hand')) { g.textAlign = 'center'; x = x + maxW / 2; }
 
   if (t.style === 'pill') {
     const pw = Math.min(maxW, textW + padL + 52);
@@ -280,6 +281,9 @@ export function drawItem(g, it, onload) {
   else if (it.type === 'tape') drawTape(g, it);
   else if (it.type === 'text') drawText(g, it);
   else if (it.type === 'image') drawImageItem(g, it, onload);
+  else if (it.type === 'shape') drawShape(g, it);
+  else if (it.type === 'chart') drawChart(g, it);
+  else if (it.type === 'table') drawTable(g, it);
 }
 
 export function drawPage(g, page, book, { skip, onload } = {}) {
@@ -292,6 +296,7 @@ export function itemBounds(it) {
   if (it.type === 'stroke') { const b = bbox(it.pts); const r = it.size / 2; return { x: b.x - r, y: b.y - r, w: b.w + 2 * r, h: b.h + 2 * r }; }
   if (it.type === 'tape') { const w = (it.w || TAPE_W) / 2; return { x: Math.min(it.x1, it.x2) - w, y: Math.min(it.y1, it.y2) - w, w: Math.abs(it.x2 - it.x1) + 2 * w, h: Math.abs(it.y2 - it.y1) + 2 * w }; }
   if (it.type === 'text') { const b = textBox(it); return { x: b.x, y: b.y, w: b.w, h: b.h }; }
+  if (it.type === 'shape') { const r = it.size / 2 + (isLineShape(it) ? it.size * 4 : 0); return { x: Math.min(it.x1, it.x2) - r, y: Math.min(it.y1, it.y2) - r, w: Math.abs(it.x2 - it.x1) + 2 * r, h: Math.abs(it.y2 - it.y1) + 2 * r }; }
   return { x: it.x, y: it.y, w: it.w, h: it.h };
 }
 
@@ -304,6 +309,7 @@ export function hitItem(it, x, y, r = 8) {
     return false;
   }
   if (it.type === 'tape') return segDist([x, y], [it.x1, it.y1], [it.x2, it.y2]) < (it.w || TAPE_W) / 2 + r;
+  if (it.type === 'shape' && isLineShape(it)) return segDist([x, y], [it.x1, it.y1], [it.x2, it.y2]) < it.size / 2 + r + 4;
   const b = itemBounds(it);
   return x >= b.x - r && x <= b.x + b.w + r && y >= b.y - r && y <= b.y + b.h + r;
 }
@@ -312,7 +318,176 @@ export function transformItem(it, fn, s) {
   // fn maps (x,y) -> [x,y]; s = uniform scale
   if (it.type === 'stroke') return { ...it, pts: it.pts.map(p => { const [x, y] = fn(p[0], p[1]); return [x, y, p[2]]; }), size: it.size * s };
   if (it.type === 'tape') { const [x1, y1] = fn(it.x1, it.y1), [x2, y2] = fn(it.x2, it.y2); return { ...it, x1, y1, x2, y2, w: (it.w || TAPE_W) * s }; }
+  if (it.type === 'shape') { const [x1, y1] = fn(it.x1, it.y1), [x2, y2] = fn(it.x2, it.y2); return { ...it, x1, y1, x2, y2, size: Math.max(1, it.size * Math.sqrt(s)) }; }
   if (it.type === 'text') { const [x, y] = fn(it.x, it.y); return { ...it, x, y, w: it.w * s, size: it.size * s }; }
   const [x, y] = fn(it.x, it.y);
   return { ...it, x, y, w: it.w * s, h: it.h * s };
+}
+
+// ---------------------------------------------------------------- vector shapes
+export const SHAPE_KINDS = ['rect', 'rrect', 'ellipse', 'triangle', 'diamond', 'hexagon', 'star', 'heart', 'bubble', 'line', 'arrow', 'darrow'];
+const LINE_KINDS = new Set(['line', 'arrow', 'darrow']);
+export const isLineShape = it => LINE_KINDS.has(it.kind);
+
+export function shapePath(g, kind, x1, y1, x2, y2) {
+  const x = Math.min(x1, x2), y = Math.min(y1, y2), w = Math.abs(x2 - x1), h = Math.abs(y2 - y1);
+  const cx = x + w / 2, cy = y + h / 2;
+  g.beginPath();
+  if (kind === 'rect') g.rect(x, y, w, h);
+  else if (kind === 'rrect') g.roundRect(x, y, w, h, Math.min(w, h) * 0.2);
+  else if (kind === 'ellipse') g.ellipse(cx, cy, w / 2 || 0.1, h / 2 || 0.1, 0, 0, Math.PI * 2);
+  else if (kind === 'triangle') { g.moveTo(cx, y); g.lineTo(x + w, y + h); g.lineTo(x, y + h); g.closePath(); }
+  else if (kind === 'diamond') { g.moveTo(cx, y); g.lineTo(x + w, cy); g.lineTo(cx, y + h); g.lineTo(x, cy); g.closePath(); }
+  else if (kind === 'hexagon') { for (let i = 0; i < 6; i++) { const a = Math.PI / 3 * i; g.lineTo(cx + Math.cos(a) * w / 2, cy + Math.sin(a) * h / 2); } g.closePath(); }
+  else if (kind === 'star') {
+    for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, r = i % 2 ? 0.42 : 1; g.lineTo(cx + Math.cos(a) * w / 2 * r, cy + 0.06 * h + Math.sin(a) * h / 2 * r); }
+    g.closePath();
+  } else if (kind === 'heart') {
+    g.moveTo(cx, y + h);
+    g.bezierCurveTo(x - w * 0.1, y + h * 0.55, x + w * 0.05, y - h * 0.05, cx, y + h * 0.25);
+    g.bezierCurveTo(x + w * 0.95, y - h * 0.05, x + w * 1.1, y + h * 0.55, cx, y + h);
+    g.closePath();
+  } else if (kind === 'bubble') {
+    const bh = h * 0.78, r = Math.min(w, bh) * 0.25;
+    g.moveTo(x + r, y); g.lineTo(x + w - r, y); g.quadraticCurveTo(x + w, y, x + w, y + r);
+    g.lineTo(x + w, y + bh - r); g.quadraticCurveTo(x + w, y + bh, x + w - r, y + bh);
+    g.lineTo(x + w * 0.42, y + bh); g.lineTo(x + w * 0.22, y + h); g.lineTo(x + w * 0.26, y + bh);
+    g.lineTo(x + r, y + bh); g.quadraticCurveTo(x, y + bh, x, y + bh - r);
+    g.lineTo(x, y + r); g.quadraticCurveTo(x, y, x + r, y); g.closePath();
+  } else { g.moveTo(x1, y1); g.lineTo(x2, y2); }
+}
+
+function arrowHead(g, x1, y1, x2, y2, s) {
+  const a = Math.atan2(y2 - y1, x2 - x1), L = Math.max(14, s * 4.5);
+  g.beginPath();
+  g.moveTo(x2 - Math.cos(a - 0.45) * L, y2 - Math.sin(a - 0.45) * L);
+  g.lineTo(x2, y2);
+  g.lineTo(x2 - Math.cos(a + 0.45) * L, y2 - Math.sin(a + 0.45) * L);
+  g.stroke();
+}
+
+export function drawShape(g, it) {
+  g.save();
+  g.lineWidth = it.size; g.lineJoin = 'round'; g.lineCap = 'round';
+  g.strokeStyle = it.color;
+  shapePath(g, it.kind, it.x1, it.y1, it.x2, it.y2);
+  if (!isLineShape(it) && it.fill) { g.fillStyle = it.fill; g.fill(); }
+  g.stroke();
+  if (it.kind === 'arrow' || it.kind === 'darrow') arrowHead(g, it.x1, it.y1, it.x2, it.y2, it.size);
+  if (it.kind === 'darrow') arrowHead(g, it.x2, it.y2, it.x1, it.y1, it.size);
+  g.restore();
+}
+
+// ---------------------------------------------------------------- charts
+export const CHART_COLORS = ['#ff6b8b', '#6c8cff', '#ffc94d', '#4fd1a5', '#b07cff', '#ff9f5a', '#5fd0f0', '#f07ad8'];
+export function drawChart(g, c) {
+  const { x, y, w, h } = c;
+  const vals = c.values.map(v => +v || 0);
+  const n = vals.length;
+  const fs = Math.max(12, Math.min(26, h / 16));
+  g.save();
+  g.fillStyle = 'rgba(255,255,255,0.85)';
+  g.strokeStyle = 'rgba(43,43,58,0.12)'; g.lineWidth = 2;
+  g.beginPath(); g.roundRect(x, y, w, h, 18); g.fill(); g.stroke();
+  g.fillStyle = '#2b2b3a';
+  g.font = `600 ${fs * 1.3}px Fredoka, sans-serif`;
+  g.textAlign = 'center'; g.textBaseline = 'top';
+  if (c.title) g.fillText(c.title, x + w / 2, y + fs * 0.6, w - 20);
+  const top = y + (c.title ? fs * 2.6 : fs);
+  const bottom = y + h - fs * 2.2;
+  const left = x + fs * 1.6, right = x + w - fs;
+  g.font = `500 ${fs}px Fredoka, sans-serif`;
+  const col = i => CHART_COLORS[i % CHART_COLORS.length];
+  if (!n) { g.restore(); return; }
+  if (c.kind === 'pie' || c.kind === 'donut') {
+    const total = vals.reduce((a, b) => a + Math.max(0, b), 0) || 1;
+    const r = Math.min((w * 0.55) / 2, (y + h - top - fs) / 2);
+    const pcx = x + fs + r, pcy = top + (y + h - top - fs) / 2;
+    let a = -Math.PI / 2;
+    vals.forEach((v, i) => {
+      const da = Math.max(0, v) / total * Math.PI * 2;
+      g.beginPath(); g.moveTo(pcx, pcy); g.arc(pcx, pcy, r, a, a + da); g.closePath();
+      g.fillStyle = col(i); g.fill();
+      g.strokeStyle = '#fff'; g.lineWidth = 3; g.stroke();
+      a += da;
+    });
+    if (c.kind === 'donut') { g.beginPath(); g.arc(pcx, pcy, r * 0.55, 0, 7); g.fillStyle = '#fff'; g.fill(); }
+    g.textAlign = 'left'; g.textBaseline = 'middle';
+    const lx = pcx + r + fs * 1.2;
+    vals.forEach((v, i) => {
+      const ly = top + fs * 0.8 + i * fs * 1.7;
+      g.fillStyle = col(i); g.beginPath(); g.roundRect(lx, ly - fs * 0.45, fs * 0.9, fs * 0.9, 4); g.fill();
+      g.fillStyle = '#2b2b3a';
+      g.fillText(`${c.labels[i] || ''} (${Math.round(Math.max(0, v) / total * 100)}%)`, lx + fs * 1.3, ly, x + w - lx - fs * 1.6);
+    });
+  } else {
+    const max = Math.max(...vals, 0) || 1;
+    const min = Math.min(...vals, 0);
+    const span = max - min || 1;
+    const Y = v => bottom - (v - min) / span * (bottom - top);
+    // grid
+    g.strokeStyle = 'rgba(43,43,58,0.1)'; g.lineWidth = 1.5;
+    for (let k = 0; k <= 4; k++) { const yy = top + (bottom - top) * k / 4; g.beginPath(); g.moveTo(left, yy); g.lineTo(right, yy); g.stroke(); }
+    g.strokeStyle = '#2b2b3a'; g.lineWidth = 2.5;
+    g.beginPath(); g.moveTo(left, top - 4); g.lineTo(left, bottom); g.lineTo(right, bottom); g.stroke();
+    const slot = (right - left) / n;
+    g.textAlign = 'center'; g.textBaseline = 'top';
+    if (c.kind === 'line') {
+      g.strokeStyle = col(1); g.lineWidth = 4; g.lineJoin = 'round';
+      g.beginPath(); vals.forEach((v, i) => g.lineTo(left + slot * (i + 0.5), Y(v))); g.stroke();
+    }
+    vals.forEach((v, i) => {
+      const cx = left + slot * (i + 0.5);
+      if (c.kind === 'line') {
+        g.fillStyle = '#fff'; g.strokeStyle = col(1); g.lineWidth = 3;
+        g.beginPath(); g.arc(cx, Y(v), fs * 0.35, 0, 7); g.fill(); g.stroke();
+      } else {
+        const bw = slot * 0.62;
+        g.fillStyle = col(i);
+        g.beginPath(); g.roundRect(cx - bw / 2, Math.min(Y(v), Y(0)), bw, Math.abs(Y(v) - Y(0)) || 1, [8, 8, 0, 0]); g.fill();
+      }
+      g.fillStyle = '#2b2b3a';
+      g.fillText(String(c.labels[i] || ''), cx, bottom + fs * 0.4, slot - 4);
+      g.textBaseline = 'bottom';
+      g.fillText(String(v), cx, Y(v) - 4);
+      g.textBaseline = 'top';
+    });
+  }
+  g.restore();
+}
+
+// ---------------------------------------------------------------- tables
+function rnd(seed) { let s = seed >>> 0 || 1; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
+function handLine(g, x1, y1, x2, y2, r) {
+  const L = Math.hypot(x2 - x1, y2 - y1), j = Math.min(3, L * 0.01);
+  const nx = -(y2 - y1) / (L || 1), ny = (x2 - x1) / (L || 1);
+  const o1 = (r() - 0.5) * 2 * j, o2 = (r() - 0.5) * 2 * j;
+  g.beginPath();
+  g.moveTo(x1 + (r() - 0.5) * 4, y1 + (r() - 0.5) * 4);
+  g.bezierCurveTo(x1 + (x2 - x1) * 0.33 + nx * o1 * 2, y1 + (y2 - y1) * 0.33 + ny * o1 * 2, x1 + (x2 - x1) * 0.66 + nx * o2 * 2, y1 + (y2 - y1) * 0.66 + ny * o2 * 2, x2 + (r() - 0.5) * 6, y2 + (r() - 0.5) * 6);
+  g.stroke();
+}
+export function drawTable(g, t) {
+  const rows = t.cells.length, cols = t.cells[0].length;
+  const { x, y, w, h } = t;
+  const rh = h / rows, cw = w / cols;
+  const hand = t.style === 'hand';
+  const r = rnd(t.seed || 7);
+  g.save();
+  if (t.header) { g.fillStyle = t.color + (hand ? '40' : '30'); if (hand) { g.beginPath(); g.roundRect(x + 2, y + 2, w - 4, rh - 4, 8); g.fill(); } else g.fillRect(x, y, w, rh); }
+  if (!hand) { g.fillStyle = 'rgba(255,255,255,0.6)'; g.fillRect(x, y + (t.header ? rh : 0), w, h - (t.header ? rh : 0)); }
+  g.strokeStyle = hand ? '#2b2b3a' : t.color; g.lineWidth = hand ? 2.6 : 2; g.lineCap = 'round';
+  for (let i = 0; i <= rows; i++) { const yy = y + i * rh; hand ? handLine(g, x, yy, x + w, yy, r) : (g.beginPath(), g.moveTo(x, yy), g.lineTo(x + w, yy), g.stroke()); }
+  for (let j = 0; j <= cols; j++) { const xx = x + j * cw; hand ? handLine(g, xx, y, xx, y + h, r) : (g.beginPath(), g.moveTo(xx, y), g.lineTo(xx, y + h), g.stroke()); }
+  const fs = Math.max(12, Math.min(28, rh * 0.42));
+  g.textBaseline = 'middle'; g.textAlign = 'center';
+  t.cells.forEach((row, i) => row.forEach((txt, j) => {
+    if (!txt) return;
+    const head = t.header && i === 0;
+    g.font = hand ? `${head ? 600 : 400} ${fs * (hand ? 1.15 : 1)}px ${head ? 'Kalam' : '"Patrick Hand"'}, cursive` : `${head ? 600 : 400} ${fs}px ${head ? 'Fredoka' : 'Nunito'}, sans-serif`;
+    g.fillStyle = '#2b2b3a';
+    g.direction = isRtl(txt) ? 'rtl' : 'ltr';
+    g.fillText(txt, x + j * cw + cw / 2, y + i * rh + rh / 2, cw - 10);
+  }));
+  g.restore();
 }
