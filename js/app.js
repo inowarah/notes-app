@@ -733,6 +733,50 @@ async function readHandwriting(strokes, lang) {
   } finally { clearTimeout(timer); }
 }
 
+// Offline reader: Tesseract (runs inside the phone, no internet). Loaded the first time it's needed.
+let ocr = null;
+function loadScript(src) {
+  return new Promise((res, rej) => { const el = document.createElement('script'); el.src = src; el.onload = res; el.onerror = rej; document.head.append(el); });
+}
+async function getOcr(lang) {
+  const code = lang === 'ar' ? 'ara' : 'eng';
+  if (ocr && ocr.code === code) return ocr.worker;
+  if (ocr) { const old = ocr; ocr = null; old.worker.terminate(); }
+  if (!window.Tesseract) await loadScript(new URL('../vendor/ocr/tesseract.min.js', import.meta.url).href);
+  const base = new URL('../vendor/ocr/', import.meta.url).href;
+  const worker = await window.Tesseract.createWorker(code, 1, { workerPath: base + 'worker.min.js', corePath: base, langPath: base + 'lang', gzip: true });
+  await worker.setParameters({ tessedit_pageseg_mode: '7', preserve_interword_spaces: '1' });
+  ocr = { code, worker };
+  return worker;
+}
+function inkToCanvas(strokes) {
+  const b = bbox(strokes.flatMap(s => s.pts));
+  const k = 90 / Math.max(20, b.h), pad = 40;
+  const c = document.createElement('canvas');
+  c.width = Math.round(b.w * k + pad * 2); c.height = Math.round(b.h * k + pad * 2);
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  g.strokeStyle = '#000'; g.lineCap = g.lineJoin = 'round'; g.lineWidth = Math.max(5, 7 * k * 0.6);
+  for (const s of strokes) {
+    g.beginPath();
+    s.pts.forEach((p, i) => { const x = (p[0] - b.x) * k + pad, y = (p[1] - b.y) * k + pad; i ? g.lineTo(x, y) : g.moveTo(x, y); });
+    if (s.pts.length === 1) g.lineTo((s.pts[0][0] - b.x) * k + pad + 0.5, (s.pts[0][1] - b.y) * k + pad);
+    g.stroke();
+  }
+  return c;
+}
+async function readOffline(strokes, lang) {
+  const worker = await getOcr(lang);
+  const { data } = await worker.recognize(inkToCanvas(strokes));
+  return (data.text || '').replace(/\s+/g, ' ').trim();
+}
+async function readAny(strokes, lang) {
+  if (S.reader !== 'device' && navigator.onLine !== false) {
+    try { return await readHandwriting(strokes, lang); } catch (e) { console.warn('online reader failed, using offline one', e); }
+  }
+  return readOffline(strokes, lang);
+}
+
 const measureCtx = document.createElement('canvas').getContext('2d');
 function textWidth(item) {
   measureCtx.font = fontFor(item);
@@ -745,13 +789,15 @@ async function convertToText(pv, ids, announce = true) {
   if (!lines.length) { if (announce) toast('Select some handwriting first'); return; }
   const lang = S.lang;
   let results;
+  const slow = setTimeout(() => toast('🔤 Reading your writing…'), 700);
   try {
-    results = await Promise.all(lines.map(l => readHandwriting(l, lang)));
+    results = [];
+    for (const l of lines) results.push(await readAny(l, lang));
   } catch (e) {
     console.warn(e);
-    runTidy(pv, ids, false, 'No internet, so I tidied your writing instead of typing it');
+    runTidy(pv, ids, false, 'Could not read that, so I tidied your writing instead');
     return;
-  }
+  } finally { clearTimeout(slow); }
   let items = pv.page.items;
   const removed = new Set();
   const added = [];
@@ -855,7 +901,8 @@ function magicPopover() {
       <button class="mode-opt ${!S.neat ? 'on' : ''}" data-m="off">⏸️<span>Off</span></button></div>
     <h4>Font</h4>${fontGrid(S.font)}
     <h4>I write in</h4><div class="seg"><button data-l="en" class="${S.lang === 'en' ? 'on' : ''}">English</button><button data-l="ar" class="${S.lang === 'ar' ? 'on' : ''}">العربية</button></div>
-    <p style="color:var(--muted);font-size:13px;line-height:1.4">Typed text needs internet: your pen lines are read by Google's handwriting reader. Tidy works offline.</p>`;
+    <h4>Handwriting reader</h4><div class="seg"><button data-r="auto" class="${S.reader !== 'device' ? 'on' : ''}">Best (online when possible)</button><button data-r="device" class="${S.reader === 'device' ? 'on' : ''}">Always on this device</button></div>
+    <p style="color:var(--muted);font-size:13px;line-height:1.4">Works without internet too. With internet, Google's reader is used because it reads messy writing better. Neat print reads best offline.</p>`;
   showPopover();
   pop.querySelectorAll('[data-m]').forEach(b => (b.onclick = () => {
     const m = b.dataset.m;
@@ -865,6 +912,7 @@ function magicPopover() {
   }));
   pop.querySelectorAll('[data-font]').forEach(b => (b.onclick = () => { S.font = b.dataset.font; if (S.font === 'cairo' || S.font === 'tajawal') S.lang = 'ar'; saveSettings(); magicPopover(); }));
   pop.querySelectorAll('[data-l]').forEach(b => (b.onclick = () => { S.lang = b.dataset.l; saveSettings(); magicPopover(); }));
+  pop.querySelectorAll('[data-r]').forEach(b => (b.onclick = () => { S.reader = b.dataset.r; saveSettings(); magicPopover(); }));
 }
 $('#magic').onclick = () => { if (!$('#toolOpts').hidden && $('#toolOpts').classList.contains('magic-pop')) hidePopover(); else magicPopover(); };
 
