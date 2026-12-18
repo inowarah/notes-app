@@ -93,7 +93,90 @@ function fillOutline(g, outline) {
   g.fill();
 }
 
+// ---- pen types
+export const PEN_KINDS = [
+  { k: 'fine', name: 'Fineliner', thin: 0.1 }, { k: 'ball', name: 'Ballpoint', thin: 0.35 }, { k: 'brush', name: 'Brush pen', thin: 0.65 },
+  { k: 'fountain', name: 'Fountain pen' }, { k: 'pencil', name: 'Pencil' }, { k: 'marker', name: 'Marker' },
+  { k: 'crayon', name: 'Crayon' }, { k: 'gel', name: 'Glitter gel' }, { k: 'neon', name: 'Neon' },
+  { k: 'rainbow', name: 'Rainbow' }, { k: 'dashed', name: 'Dashed' }, { k: 'bubble', name: 'Bubble' },
+];
+function seeded(id) {
+  let h = 2166136261;
+  for (const c of String(id)) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  return () => { h = Math.imul(h ^ (h >>> 15), 2246822507); h = Math.imul(h ^ (h >>> 13), 3266489909); return ((h ^= h >>> 16) >>> 0) / 4294967296; };
+}
+const grain = new Map();
+function grainPattern(g, color, coarse) {
+  const key = color + coarse;
+  let c = grain.get(key);
+  if (!c) {
+    c = document.createElement('canvas'); c.width = c.height = 64;
+    const x = c.getContext('2d'); const r = seeded(key); const cell = coarse ? 2 : 1;
+    x.fillStyle = color;
+    for (let i = 0; i < 64; i += cell) for (let j = 0; j < 64; j += cell) {
+      const v = r();
+      if (v < (coarse ? 0.62 : 0.8)) { x.globalAlpha = coarse ? 0.55 + v * 0.7 : 0.5 + v * 0.6; x.fillRect(i, j, cell, cell); }
+    }
+    grain.set(key, c);
+  }
+  return g.createPattern(c, 'repeat');
+}
+function centerLine(g, pts) {
+  g.beginPath(); g.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length - 1; i++) g.quadraticCurveTo(pts[i][0], pts[i][1], (pts[i][0] + pts[i + 1][0]) / 2, (pts[i][1] + pts[i + 1][1]) / 2);
+  const l = pts[pts.length - 1]; g.lineTo(l[0], l[1]);
+}
+const outlineOf = (s, size, thin) => strokeOutline({ ...s, size, thin });
+const PEN_DRAW = {
+  pencil(g, s) { g.fillStyle = grainPattern(g, s.color, false); g.globalAlpha = 0.92; fillOutline(g, outlineOf(s, s.size * 1.15, 0.2)); },
+  crayon(g, s) { g.fillStyle = grainPattern(g, s.color, true); fillOutline(g, outlineOf(s, s.size * 1.7, 0.08)); },
+  marker(g, s) { g.globalAlpha = 0.88; fillOutline(g, getStroke(s.pts, { size: s.size * 1.9, thinning: 0, smoothing: 0.6, streamline: 0.5, simulatePressure: false, last: true, start: { cap: false }, end: { cap: false } })); },
+  fountain(g, s) {
+    const w = s.size * 0.95, a = -Math.PI / 4, nx = Math.cos(a) * w, ny = Math.sin(a) * w;
+    const p = s.pts;
+    for (let i = 1; i < p.length; i++) {
+      const [x0, y0] = p[i - 1], [x1, y1] = p[i];
+      g.beginPath(); g.moveTo(x0 + nx, y0 + ny); g.lineTo(x1 + nx, y1 + ny); g.lineTo(x1 - nx, y1 - ny); g.lineTo(x0 - nx, y0 - ny); g.closePath(); g.fill();
+    }
+    g.lineWidth = Math.max(0.8, s.size * 0.25); g.strokeStyle = s.color; centerLine(g, p); g.stroke();
+  },
+  gel(g, s) {
+    fillOutline(g, outlineOf(s, s.size * 1.15, 0.2));
+    const r = seeded(s.id); const p = s.pts;
+    for (let i = 0; i < p.length; i++) {
+      if (r() > 0.8) continue;
+      const ang = r() * 7, d = r() * s.size * 0.5, x = p[i][0] + Math.cos(ang) * d, y = p[i][1] + Math.sin(ang) * d;
+      g.fillStyle = r() < 0.6 ? 'rgba(255,255,255,0.9)' : 'rgba(255,224,130,0.95)';
+      g.beginPath(); g.arc(x, y, Math.max(0.8, s.size * (0.14 + r() * 0.2)), 0, 7); g.fill();
+    }
+  },
+  neon(g, s) {
+    g.shadowColor = s.color; g.shadowBlur = s.size * 2.2 * Math.abs(g.getTransform().a);
+    fillOutline(g, outlineOf(s, s.size * 1.2, 0));
+    g.shadowBlur = 0; g.fillStyle = 'rgba(255,255,255,0.85)';
+    fillOutline(g, outlineOf(s, s.size * 0.4, 0));
+  },
+  rainbow(g, s) {
+    const p = s.pts; let len = 0;
+    g.lineWidth = s.size * 1.1; g.lineCap = 'round'; g.lineJoin = 'round';
+    for (let i = 1; i < p.length; i++) {
+      const d = Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]);
+      g.strokeStyle = `hsl(${(len * 1.2) % 360},85%,58%)`; len += d;
+      g.beginPath(); g.moveTo(p[i - 1][0], p[i - 1][1]); g.lineTo(p[i][0], p[i][1]); g.stroke();
+    }
+  },
+  dashed(g, s) { g.strokeStyle = s.color; g.lineWidth = s.size * 0.8; g.lineCap = 'round'; g.lineJoin = 'round'; g.setLineDash([s.size * 2.4, s.size * 2.2]); centerLine(g, s.pts); g.stroke(); },
+  bubble(g, s) {
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    g.strokeStyle = s.color; g.lineWidth = s.size * 2.6; centerLine(g, s.pts); g.stroke();
+    g.strokeStyle = '#ffffff'; g.lineWidth = s.size * 1.3; centerLine(g, s.pts); g.stroke();
+  },
+};
+
 export function drawStroke(g, s) {
+  if (s.tool === 'pen' && PEN_DRAW[s.pen] && s.pts.length > 1) {
+    g.save(); g.fillStyle = s.color; PEN_DRAW[s.pen](g, s); g.restore(); return;
+  }
   g.save();
   if (s.tool === 'hl') {
     g.globalCompositeOperation = 'multiply';
@@ -268,12 +351,14 @@ function drawStar(g, cx, cy, r, color) {
   g.restore();
 }
 
+export const PENCIL_FILTER = 'grayscale(1) contrast(1.45) brightness(1.08)';
 export function drawImageItem(g, it, onload) {
   const img = getImg(it.src, onload);
   if (!img) return;
   g.save();
   g.translate(it.x + it.w / 2, it.y + it.h / 2);
   if (it.rot) g.rotate(it.rot);
+  if (it.look === 'pencil') g.filter = PENCIL_FILTER;
   g.drawImage(img, -it.w / 2, -it.h / 2, it.w, it.h);
   g.restore();
 }

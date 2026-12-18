@@ -3,7 +3,7 @@ import { icon, fillIcons } from './icons.js';
 import { recognizeShape, smooth, straightenHighlight, tidyWriting, writingLines, bbox, pathLength } from './tidy.js';
 import {
   PAGE_W, A4_H, PAPERS, PATTERNS, TEXT_STYLES, FONTS, SHAPE_KINDS, shapePath, drawShape, isLineShape, fontFor, isRtl, drawPaper, drawItem, drawStroke, drawTape,
-  itemBounds, hitItem, transformItem, getImg, preloadImages,
+  itemBounds, hitItem, transformItem, getImg, preloadImages, PEN_KINDS,
 } from './render.js';
 import * as stk from './stickers.js';
 import * as onedrive from './onedrive.js';
@@ -474,7 +474,7 @@ function onDown(e) {
     const conf = S[tool];
     gesture = {
       ...base, kind: 'ink',
-      item: { id: uid(), type: 'stroke', tool, color: conf.color, size: conf.size, thin: tool === 'pen' ? conf.thin : 0, pts: [], pr: false },
+      item: { id: uid(), type: 'stroke', tool, color: conf.color, size: conf.size, thin: tool === 'pen' ? conf.thin : 0, ...(tool === 'pen' && conf.kind && !['fine', 'ball', 'brush'].includes(conf.kind) ? { pen: conf.kind } : {}), pts: [], pr: false },
       holdAt: pt, holdTimer: null, shape: null,
     };
     if (tool === 'hl') pv.live.style.mixBlendMode = 'multiply';
@@ -1279,6 +1279,7 @@ function showPopover() { $('#toolOpts').hidden = false; }
 const _hp = () => $('#toolOpts').classList.remove('magic-pop');
 function hidePopover() { $('#toolOpts').hidden = true; _hp(); }
 
+const penKind = () => S.pen.kind || (S.pen.thin < 0.2 ? 'fine' : S.pen.thin > 0.5 ? 'brush' : 'ball');
 function toolOptions(t) {
   const pop = $('#toolOpts');
   let html = '';
@@ -1286,7 +1287,7 @@ function toolOptions(t) {
     html = `<h4>Pen colour</h4>${swatchesHtml(PEN_COLORS, S.pen.color)}
       <h4>Thickness</h4><div class="size-preview"><svg width="200" height="30"><path d="M10 20c30-16 50 10 90-4s60-8 90 0" fill="none" stroke="${S.pen.color}" stroke-width="${S.pen.size * 0.9}" stroke-linecap="round"/></svg></div>
       <input type="range" min="1" max="18" step="0.5" value="${S.pen.size}" data-size>
-      <h4>Pen type</h4><div class="seg">${[['Fineliner', 0.1], ['Ballpoint', 0.35], ['Brush', 0.65]].map(([n, v]) => `<button data-thin="${v}" class="${Math.abs(S.pen.thin - v) < 0.05 ? 'on' : ''}">${n}</button>`).join('')}</div>`;
+      <h4>Pen type</h4><div class="pen-grid">${PEN_KINDS.map(p => `<button class="pen-opt ${penKind() === p.k ? 'on' : ''}" data-pen="${p.k}"><canvas width="120" height="40"></canvas><span>${p.name}</span></button>`).join('')}</div>`;
   } else if (t === 'hl') {
     html = `<h4>Highlighter colour</h4>${swatchesHtml(HL_COLORS, S.hl.color)}
       <h4>Width</h4><input type="range" min="10" max="60" value="${S.hl.size}" data-size>
@@ -1321,7 +1322,14 @@ function toolOptions(t) {
   if (cu) cu.onchange = () => { conf.color = cu.value; saveSettings(); updateToolDots(); toolOptions(t); };
   const sz = pop.querySelector('[data-size]');
   if (sz) sz.oninput = () => { conf.size = +sz.value; saveSettings(); const p = pop.querySelector('.size-preview path'); if (p) p.setAttribute('stroke-width', conf.size * 0.9); };
-  pop.querySelectorAll('[data-thin]').forEach(b => (b.onclick = () => { S.pen.thin = +b.dataset.thin; saveSettings(); toolOptions(t); }));
+  pop.querySelectorAll('[data-pen]').forEach(b => {
+    const k = b.dataset.pen, def = PEN_KINDS.find(p => p.k === k);
+    const cv = b.querySelector('canvas'), g = cv.getContext('2d');
+    g.scale(2, 2);
+    const pts = []; for (let i = 0; i <= 24; i++) { const u = i / 24; pts.push([6 + u * 48, 10 + Math.sin(u * 6.3) * 4.5, 0.3 + 0.4 * Math.sin(u * 3.1)]); }
+    drawStroke(g, { id: 'prev' + k, tool: 'pen', color: S.pen.color, size: Math.min(4, S.pen.size), thin: def.thin ?? 0.35, pen: def.thin == null ? k : undefined, pts, pr: true });
+    b.onclick = () => { S.pen.kind = k; if (def.thin != null) S.pen.thin = def.thin; saveSettings(); toolOptions(t); };
+  });
   const es = pop.querySelector('[data-esize]');
   if (es) es.oninput = () => { S.eraser.size = +es.value; saveSettings(); };
   const ea = pop.querySelector('[data-eall]');
@@ -1588,23 +1596,28 @@ function diagramSheet(tab = 'diagrams') {
 
 // ---------------------------------------------------------------- biology
 const svgUrl = svg => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg.replace('<svg ', '<svg width="800" height="800" '));
+const bioSrc = (d, look) => d.file || svgUrl(look === 'pencil' ? sketchSvg(d.svg) : d.svg);
 function bioItems(d, look, labelled) {
-  const size = 380, k = size / 200;
-  const src = svgUrl(look === 'sketch' ? sketchSvg(d.svg) : d.svg);
+  const ar = d.w ? d.w / d.h : 1;
+  const long = ar < 0.6 ? 620 : 440;
+  const W = ar >= 1 ? long : long * ar, H = ar >= 1 ? long / ar : long;
+  const src = bioSrc(d, look);
   getImg(src);
-  const out = [{ id: uid(), type: 'image', src, x: 0, y: 0, w: size, h: size }];
+  const img = { id: uid(), type: 'image', src, x: 0, y: 0, w: W, h: H };
+  if (d.file && look === 'pencil') img.look = 'pencil';
+  const out = [img];
   if (!labelled) return out;
   const ink = '#2b2b3a', col = S.pen && S.pen.color && S.pen.color !== '#2b2b3a' ? S.pen.color : '#e0457b';
-  out.push(TX(d.name, 0, -64, size, 36, col, { font: 'kalam' }));
+  out.push(TX(d.name, 0, -64, W, 36, col, { font: 'kalam' }));
   for (const side of ['l', 'r']) {
-    const labs = d.labels.filter(l => l[2] === side).map(l => ({ px: l[0] * k, py: l[1] * k, text: l[3] })).sort((a, b) => a.py - b.py);
+    const labs = d.labels.filter(l => l[2] === side).map(l => ({ px: l[0] * W, py: l[1] * H, text: l[3] })).sort((a, b) => a.py - b.py);
     let last = -Infinity;
     for (const l of labs) {
-      const ty = Math.max(l.py, last + 40); last = ty;
-      const lx = side === 'l' ? -24 : size + 24;
+      const ty = Math.max(l.py, last + 38); last = ty;
+      const lx = side === 'l' ? -24 : W + 24;
       out.push(SH('line', lx, ty, l.px, l.py, ink, null, 2));
       out.push(SH('ellipse', l.px - 4, l.py - 4, l.px + 4, l.py + 4, ink, 'solid', 1));
-      out.push(TX(l.text, side === 'l' ? lx - 214 : lx + 10, ty - 17, 204, 24, ink, { font: 'kalam', align: side === 'l' ? 'right' : 'left' }));
+      out.push(TX(l.text, side === 'l' ? lx - 254 : lx + 10, ty - 17, 244, 24, ink, { font: 'kalam', align: side === 'l' ? 'right' : 'left' }));
     }
   }
   return out;
@@ -1613,9 +1626,10 @@ function animItem(a) { return { id: uid(), type: 'anim', kind: a.kind, color: a.
 
 function bioSheet(tab = 'body') {
   S.bio = S.bio || { look: 'color', labelled: true };
+  if (S.bio.look === 'sketch') S.bio.look = 'pencil';
   const s = openSheet(`<h2>Biology</h2><div class="sticker-tabs">
     ${BIO_GROUPS.map(([k, n]) => `<button class="chip" data-tab="${k}">${n}</button>`).join('')}<button class="chip" data-tab="anim">🎬 Moving</button></div>
-    <div class="row bio-opts" id="bioOpts"><div class="seg" id="bioLook"><button data-v="color">🎨 Colour</button><button data-v="sketch">✏️ Hand-drawn</button></div>
+    <div class="row bio-opts" id="bioOpts"><div class="seg" id="bioLook"><button data-v="color">🎨 Colour</button><button data-v="pencil">✏️ Pencil</button></div>
     <label class="check"><input type="checkbox" id="bioLab"> With labels</label></div>
     <div id="bioBody"></div>`, { wide: true });
   const body = s.querySelector('#bioBody');
@@ -1647,8 +1661,14 @@ function bioSheet(tab = 'body') {
       raf = requestAnimationFrame(loop);
     } else {
       const list = BIO.filter(d => d.group === tab);
-      body.innerHTML = `<div class="bio-grid">${list.map(d => `<button class="bio-tile" data-b="${d.id}"><img alt="" src="${svgUrl(S.bio.look === 'sketch' ? sketchSvg(d.svg) : d.svg)}"><span>${d.name}</span></button>`).join('')}</div>
-        <p style="color:var(--muted)">Labels are normal text: tap one with the Text tool to change it, or move it with the lasso.</p>`;
+      body.innerHTML = `<div class="bio-grid${S.bio.look === 'pencil' ? ' pencil' : ''}">${list.map(d => `<button class="bio-tile" data-b="${d.id}"><img alt="" loading="lazy" src="${bioSrc(d, S.bio.look)}"><span>${d.name}</span></button>`).join('')}</div>
+        <p style="color:var(--muted)">Labels are normal text: tap one with the Text tool to change it, or move it with the lasso. <a href="#" id="bioCredits">Picture credits</a></p>`;
+      body.querySelector('#bioCredits').onclick = e => {
+        e.preventDefault();
+        const seen = new Map();
+        BIO.filter(d => d.credit).forEach(d => seen.set(d.credit, [...(seen.get(d.credit) || []), d.name]));
+        openSheet(`<h2>Picture credits</h2><p>Thank you to the artists who share their science drawings for free.</p><ul class="credits">${[...seen].map(([c, n]) => `<li><b>${esc(c)}</b><br><small>${esc(n.join(', '))}</small></li>`).join('')}</ul><p><small>Servier Medical Art: smart.servier.com. CC BY 3.0 and 4.0: creativecommons.org/licenses. Some pictures were cropped or had their printed labels removed.</small></p>`);
+      };
       body.querySelectorAll('[data-b]').forEach(b => (b.onclick = () => {
         closeSheet();
         insertItems(bioItems(BIO.find(d => d.id === b.dataset.b), S.bio.look, S.bio.labelled));
@@ -1825,7 +1845,8 @@ $('#btnSettings').onclick = () => {
     <div class="toggle"><span>Fix my shapes<small>Circles, squares, triangles and long lines you draw turn into perfect shapes.</small></span><input type="checkbox" id="stShapes" ${S.autoShapes ? 'checked' : ''}></div>
     <div class="toggle"><span>How much tidying</span><div class="seg" id="stStrength"><button data-v="gentle">Gentle</button><button data-v="strong">Strong</button></div></div>
     <div class="toggle"><span>Drawing with fingers<small>“Auto” lets fingers draw until a stylus is used, then fingers scroll instead (so your hand on the screen doesn’t draw).</small></span><div class="seg" id="stFinger"><button data-v="auto">Auto</button><button data-v="draw">Draw</button><button data-v="scroll">Scroll</button></div></div>
-    <p style="color:var(--muted);line-height:1.5;font-size:14px">Tip: hold your pen still at the end of a line, circle or box for a moment and it turns into a neat shape.<br>Your notes are saved on this device. Use “Back up” in the share menu now and then to keep a copy.</p>`);
+    <p style="color:var(--muted);line-height:1.5;font-size:14px">Tip: hold your pen still at the end of a line, circle or box for a moment and it turns into a neat shape.<br>Your notes are saved on this device. Use “Back up” in the share menu now and then to keep a copy.</p>
+    <p style="color:var(--muted);font-size:13px">Version ${APP_VERSION}</p>`);
   const segs = () => {
     s.querySelectorAll('#stStrength button').forEach(b => b.classList.toggle('on', b.dataset.v === S.neatStrength));
     s.querySelectorAll('#stFinger button').forEach(b => b.classList.toggle('on', b.dataset.v === S.finger));
@@ -2196,6 +2217,43 @@ async function start() {
       else autoBackup();
     }).catch(e => console.warn(e));
   }
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    navigator.serviceWorker.register('sw.js').then(r => (swReg = r)).catch(() => {});
+    checkForUpdate();
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
+    setInterval(checkForUpdate, 30 * 60 * 1000);
+  }
+}
+
+// ---------------------------------------------------------------- updates
+// The home screen app can stay open in the background for days, so it asks for the latest version number
+// whenever it comes back to the front, and offers to update when there is a newer one.
+const APP_VERSION = 10;
+let swReg = null, lastUpdateCheck = 0, updateOffered = false;
+async function checkForUpdate() {
+  if (!navigator.onLine || Date.now() - lastUpdateCheck < 60 * 1000) return;
+  lastUpdateCheck = Date.now();
+  try {
+    const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
+    const { v } = await r.json();
+    if (v > APP_VERSION && !updateOffered) {
+      updateOffered = true;
+      if (swReg) swReg.update().catch(() => {});
+      showUpdateBanner(v);
+    }
+  } catch { /* offline or blocked: try again later */ }
+}
+function showUpdateBanner() {
+  if (document.querySelector('.update-banner')) return;
+  const b = document.createElement('div');
+  b.className = 'update-banner';
+  b.innerHTML = '<span>🕷️ A new version of Spider-Man Notes is ready.</span><button class="pill-btn primary">Update now</button>';
+  b.querySelector('button').onclick = async () => {
+    b.querySelector('button').textContent = 'Updating…';
+    try { finishTextEdit(); flushTidy(); await saveNow(); } catch { /* nothing open */ }
+    try { if (swReg) { await swReg.update(); } } catch { /* fine */ }
+    location.reload();
+  };
+  document.body.append(b);
 }
 start();
