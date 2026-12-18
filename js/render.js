@@ -1,6 +1,7 @@
 // Drawing pages, ink, stickers, text and washi tape onto a canvas.
 import { getStroke } from '../vendor/perfect-freehand.mjs';
 import { bbox, segDist } from './tidy.js';
+import { drawAnim } from './bio.js';
 
 export const PAGE_W = 1000;
 export const A4_H = 1414;
@@ -211,6 +212,7 @@ export function drawText(g, t) {
   const rtl = isRtl(t.text) && (t.style === 'note' || t.style === 'hand');
   if (rtl) { g.direction = 'rtl'; g.textAlign = 'right'; x = x + maxW; }
   else if (t.align === 'center' && (t.style === 'note' || t.style === 'hand')) { g.textAlign = 'center'; x = x + maxW / 2; }
+  else if (t.align === 'right' && (t.style === 'note' || t.style === 'hand')) { g.textAlign = 'right'; x = x + maxW; }
 
   if (t.style === 'pill') {
     const pw = Math.min(maxW, textW + padL + 52);
@@ -276,7 +278,7 @@ export function drawImageItem(g, it, onload) {
   g.restore();
 }
 
-export function drawItem(g, it, onload) {
+export function drawItem(g, it, onload, time = 1500) {
   if (it.type === 'stroke') drawStroke(g, it);
   else if (it.type === 'tape') drawTape(g, it);
   else if (it.type === 'text') drawText(g, it);
@@ -284,6 +286,7 @@ export function drawItem(g, it, onload) {
   else if (it.type === 'shape') drawShape(g, it);
   else if (it.type === 'chart') drawChart(g, it);
   else if (it.type === 'table') drawTable(g, it);
+  else if (it.type === 'anim') drawAnim(g, it, time);
 }
 
 export function drawPage(g, page, book, { skip, onload } = {}) {

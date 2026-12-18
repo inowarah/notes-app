@@ -7,6 +7,7 @@ import {
 } from './render.js';
 import * as stk from './stickers.js';
 import * as onedrive from './onedrive.js';
+import { BIO, GROUPS as BIO_GROUPS, sketchSvg, ANIMS, drawAnim } from './bio.js';
 import { CHART_COLORS } from './render.js';
 
 const $ = s => document.querySelector(s);
@@ -281,7 +282,8 @@ function layoutAll() {
 function sizeCanvases(pv) {
   const w = cssW(), h = w * pageH(pv.page) / PAGE_W;
   const ratio = Math.min(window.devicePixelRatio || 1, 2600 / w, 2.5);
-  for (const c of [pv.main, pv.live]) {
+  for (const c of [pv.main, pv.anim, pv.live]) {
+    if (!c) continue;
     c.width = Math.round(w * ratio); c.height = Math.round(h * ratio);
     const g = c.getContext('2d');
     g.setTransform(c.width / PAGE_W, 0, 0, c.width / PAGE_W, 0, 0);
@@ -302,7 +304,8 @@ function unmount(pv) {
   if (!pv.mounted || (sel && sel.pv === pv) || (editing && editing.pv === pv)) return;
   pv.main.width = pv.live.width = 0;
   pv.main.remove(); pv.live.remove();
-  pv.main = pv.live = null;
+  if (pv.anim) { pv.anim.width = 0; pv.anim.remove(); }
+  pv.main = pv.live = pv.anim = null;
   pv.mounted = false;
 }
 
@@ -313,7 +316,40 @@ function renderPV(pv, skip) {
   const reload = () => renderPV(pv, currentSkip(pv));
   if (pv.page.pdf) getImg(pv.page.pdf, reload);
   drawPaper(g, pv.page, book);
-  for (const it of pv.page.items) if (!skip || !skip.has(it.id)) drawItem(g, it, reload);
+  // moving pictures (animations) live on their own layer, redrawn by the animation loop
+  pv.animSkip = skip || null;
+  const hasAnim = pv.page.items.some(it => it.type === 'anim');
+  for (const it of pv.page.items) if ((!skip || !skip.has(it.id)) && it.type !== 'anim') drawItem(g, it, reload);
+  if (hasAnim && !pv.anim) {
+    pv.anim = document.createElement('canvas');
+    pv.anim.className = 'anim';
+    pv.main.after(pv.anim);
+    sizeCanvases(pv);
+  } else if (!hasAnim && pv.anim) { pv.anim.width = 0; pv.anim.remove(); pv.anim = null; }
+  if (pv.anim) { drawAnims(pv, performance.now()); startAnimLoop(); }
+}
+
+// ---------------------------------------------------------------- animation loop
+let animRunning = false, animLast = 0;
+const editorOpen = () => !$('#editor').hidden;
+function drawAnims(pv, now) {
+  const g = pv.anim.getContext('2d');
+  g.clearRect(0, 0, PAGE_W, pageH(pv.page));
+  for (const it of pv.page.items) {
+    if (it.type !== 'anim' || (pv.animSkip && pv.animSkip.has(it.id))) continue;
+    drawAnim(g, it, now);
+  }
+}
+function startAnimLoop() {
+  if (animRunning) return;
+  animRunning = true;
+  const tick = now => {
+    const live = views.filter(v => v.mounted && v.anim);
+    if (!live.length || !editorOpen()) { animRunning = false; return; }
+    if (now - animLast > 33) { animLast = now; live.forEach(v => drawAnims(v, now)); }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
 }
 function currentSkip(pv) {
   if (editing && editing.pv === pv && editing.item) return new Set([editing.item.id]);
@@ -659,7 +695,7 @@ function eraseAt(pt) {
   let changed = false;
   for (const it of pv.page.items) {
     if (g.removed.has(it.id)) continue;
-    if (!S.eraseAll && (it.type === 'image' || it.type === 'text')) continue;
+    if (!S.eraseAll && (it.type === 'image' || it.type === 'text' || it.type === 'anim')) continue;
     if (hitItem(it, pt[0], pt[1], r)) { g.removed.add(it.id); changed = true; }
   }
   if (changed) renderPV(pv, g.removed);
@@ -1216,6 +1252,7 @@ document.querySelectorAll('#palette [data-tool]').forEach(b => (b.onclick = () =
 }));
 document.querySelector('#palette [data-action=stickers]').onclick = stickerSheet;
 document.querySelector('#palette [data-action=diagram]').onclick = () => diagramSheet('diagrams');
+document.querySelector('#palette [data-action=bio]').onclick = () => bioSheet();
 document.querySelector('#palette [data-action=photo]').onclick = () => pickImage(canvas => stickerMaker(canvas));
 
 function renderQuickPens() {
@@ -1549,6 +1586,81 @@ function diagramSheet(tab = 'diagrams') {
   draw();
 }
 
+// ---------------------------------------------------------------- biology
+const svgUrl = svg => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg.replace('<svg ', '<svg width="800" height="800" '));
+function bioItems(d, look, labelled) {
+  const size = 380, k = size / 200;
+  const src = svgUrl(look === 'sketch' ? sketchSvg(d.svg) : d.svg);
+  getImg(src);
+  const out = [{ id: uid(), type: 'image', src, x: 0, y: 0, w: size, h: size }];
+  if (!labelled) return out;
+  const ink = '#2b2b3a', col = S.pen && S.pen.color && S.pen.color !== '#2b2b3a' ? S.pen.color : '#e0457b';
+  out.push(TX(d.name, 0, -64, size, 36, col, { font: 'kalam' }));
+  for (const side of ['l', 'r']) {
+    const labs = d.labels.filter(l => l[2] === side).map(l => ({ px: l[0] * k, py: l[1] * k, text: l[3] })).sort((a, b) => a.py - b.py);
+    let last = -Infinity;
+    for (const l of labs) {
+      const ty = Math.max(l.py, last + 40); last = ty;
+      const lx = side === 'l' ? -24 : size + 24;
+      out.push(SH('line', lx, ty, l.px, l.py, ink, null, 2));
+      out.push(SH('ellipse', l.px - 4, l.py - 4, l.px + 4, l.py + 4, ink, 'solid', 1));
+      out.push(TX(l.text, side === 'l' ? lx - 214 : lx + 10, ty - 17, 204, 24, ink, { font: 'kalam', align: side === 'l' ? 'right' : 'left' }));
+    }
+  }
+  return out;
+}
+function animItem(a) { return { id: uid(), type: 'anim', kind: a.kind, color: a.color, x: 0, y: 0, w: a.w, h: a.h }; }
+
+function bioSheet(tab = 'body') {
+  S.bio = S.bio || { look: 'color', labelled: true };
+  const s = openSheet(`<h2>Biology</h2><div class="sticker-tabs">
+    ${BIO_GROUPS.map(([k, n]) => `<button class="chip" data-tab="${k}">${n}</button>`).join('')}<button class="chip" data-tab="anim">🎬 Moving</button></div>
+    <div class="row bio-opts" id="bioOpts"><div class="seg" id="bioLook"><button data-v="color">🎨 Colour</button><button data-v="sketch">✏️ Hand-drawn</button></div>
+    <label class="check"><input type="checkbox" id="bioLab"> With labels</label></div>
+    <div id="bioBody"></div>`, { wide: true });
+  const body = s.querySelector('#bioBody');
+  let raf = 0;
+  const stop = () => cancelAnimationFrame(raf);
+  const draw = () => {
+    stop();
+    s.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+    s.querySelectorAll('#bioLook [data-v]').forEach(b => b.classList.toggle('on', b.dataset.v === S.bio.look));
+    s.querySelector('#bioLab').checked = S.bio.labelled;
+    s.querySelector('#bioOpts').style.display = tab === 'anim' ? 'none' : '';
+    if (tab === 'anim') {
+      body.innerHTML = `<div class="tpl-grid">${ANIMS.map(a => `<button class="tpl" data-a="${a.kind}"><canvas width="240" height="170"></canvas><span>${a.name}</span></button>`).join('')}</div>
+        <p style="color:var(--muted)">These move on the page. In a PDF export they show as a still picture.</p>`;
+      const cvs = [...body.querySelectorAll('[data-a]')].map(b => {
+        const a = ANIMS.find(x => x.kind === b.dataset.a);
+        b.onclick = () => { stop(); closeSheet(); insertItems([animItem(a)]); };
+        return [b.querySelector('canvas'), animItem(a)];
+      });
+      const loop = now => {
+        for (const [cv, it] of cvs) {
+          const g = cv.getContext('2d'), k = Math.min((cv.width - 12) / it.w, (cv.height - 12) / it.h);
+          g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height);
+          g.setTransform(k, 0, 0, k, (cv.width - it.w * k) / 2, (cv.height - it.h * k) / 2);
+          drawAnim(g, it, now);
+        }
+        if (s.isConnected) raf = requestAnimationFrame(loop);
+      };
+      raf = requestAnimationFrame(loop);
+    } else {
+      const list = BIO.filter(d => d.group === tab);
+      body.innerHTML = `<div class="bio-grid">${list.map(d => `<button class="bio-tile" data-b="${d.id}"><img alt="" src="${svgUrl(S.bio.look === 'sketch' ? sketchSvg(d.svg) : d.svg)}"><span>${d.name}</span></button>`).join('')}</div>
+        <p style="color:var(--muted)">Labels are normal text: tap one with the Text tool to change it, or move it with the lasso.</p>`;
+      body.querySelectorAll('[data-b]').forEach(b => (b.onclick = () => {
+        closeSheet();
+        insertItems(bioItems(BIO.find(d => d.id === b.dataset.b), S.bio.look, S.bio.labelled));
+      }));
+    }
+  };
+  s.querySelectorAll('[data-tab]').forEach(b => (b.onclick = () => { tab = b.dataset.tab; draw(); }));
+  s.querySelectorAll('#bioLook [data-v]').forEach(b => (b.onclick = () => { S.bio.look = b.dataset.v; saveSettings(); draw(); }));
+  s.querySelector('#bioLab').onchange = e => { S.bio.labelled = e.target.checked; saveSettings(); };
+  draw();
+}
+
 function previewItems(canvas, items) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const it of items) { drawItem(document.createElement('canvas').getContext('2d'), it); const b = itemBounds(it); x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y); x1 = Math.max(x1, b.x + b.w); y1 = Math.max(y1, b.y + b.h); }
@@ -1691,6 +1803,7 @@ $('#btnAdd').onclick = () => {
     <button class="menu-item" data-a="picture"><span class="mi-ico">🖼️</span><span>Picture<small>Add a whole photo</small></span></button>
     <button class="menu-item" data-a="stickers"><span class="mi-ico">⭐</span><span>Stickers</span></button>
     <button class="menu-item" data-a="diagram"><span class="mi-ico">🧩</span><span>Diagram<small>Mind map, cycle, flow chart, Venn, timeline, table</small></span></button>
+    <button class="menu-item" data-a="bio"><span class="mi-ico">🫀</span><span>Biology<small>Skeleton, organs, cells, plants, moving blood and more</small></span></button>
     <button class="menu-item" data-a="chart"><span class="mi-ico">📊</span><span>Chart<small>Bar, pie, donut or line chart</small></span></button>
     <button class="menu-item" data-a="pdf"><span class="mi-ico">📕</span><span>PDF pages<small>Add a PDF to this notebook to write on it</small></span></button>
     <button class="menu-item" data-a="paper"><span class="mi-ico">🎨</span><span>Paper & cover<small>Dots, lines, grid, colours</small></span></button></div>`);
@@ -1699,6 +1812,7 @@ $('#btnAdd').onclick = () => {
   s.querySelector('[data-a=picture]').onclick = () => { closeSheet(); pickImage(c => stickerMaker(c, 'whole')); };
   s.querySelector('[data-a=stickers]').onclick = () => { closeSheet(); stickerSheet(); };
   s.querySelector('[data-a=diagram]').onclick = () => { closeSheet(); diagramSheet('diagrams'); };
+  s.querySelector('[data-a=bio]').onclick = () => { closeSheet(); bioSheet(); };
   s.querySelector('[data-a=chart]').onclick = () => { closeSheet(); chartEditor(currentPV(), null); };
   s.querySelector('[data-a=pdf]').onclick = () => { closeSheet(); pickPdf(file => importPdf(file, book)); };
   s.querySelector('[data-a=paper]').onclick = () => { closeSheet(); bookSettingsSheet(book, () => { layoutAll(); views.forEach(v => renderPV(v)); }); };
